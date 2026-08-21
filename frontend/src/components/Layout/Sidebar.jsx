@@ -67,12 +67,6 @@ const Sidebar = ({ isOpen, closeSidebar }) => {
         </ul>
       </nav>
       
-      <div className="sidebar-footer">
-        <button onClick={handleLogout} className="logout-btn">
-          <LogOut size={20} />
-          <span>Logout</span>
-        </button>
-      </div>
     </aside>
   );
 };
