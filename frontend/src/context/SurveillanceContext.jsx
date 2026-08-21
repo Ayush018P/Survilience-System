@@ -23,6 +23,7 @@ export const SurveillanceProvider = ({ children }) => {
   const isWaitingForResponse = useRef(false);
 
   const [isStreaming, setIsStreaming] = useState(false);
+  const [activeCameraId, setActiveCameraId] = useState(null); // null means local webcam
   const [systemStats, setSystemStats] = useState({ fps: 0, latency: 0 });
   const [faces, setFaces] = useState([]);
   const [threats, setThreats] = useState([]);
@@ -30,7 +31,6 @@ export const SurveillanceProvider = ({ children }) => {
   const [lowLightMode, setLowLightMode] = useState(false);
 
   const stopCamera = useCallback(() => {
-    // Hard stop tracks. MediaStream API sometimes leaves the green light on if we just pause.
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(track => track.stop());
       streamRef.current = null;
@@ -49,50 +49,46 @@ export const SurveillanceProvider = ({ children }) => {
     setThreats([]);
     setSystemStats({ fps: 0, latency: 0 });
     
-    // CRITICAL: Reset the response lock, otherwise if we stopped while waiting for a WS frame, 
-    // the next session will be permanently deadlocked!
     isWaitingForResponse.current = false; 
   }, []);
 
   const startCamera = useCallback(async () => {
     try {
-      // Small delay to ensure previous tracks are fully dead before asking hardware for a new one
       stopCamera();
       
       setTimeout(async () => {
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: "user" }
-          });
-          streamRef.current = stream;
-          
-          if (videoRef.current) {
-            videoRef.current.src = "";
-            videoRef.current.srcObject = stream;
-            // Hack: Safari iOS requires autoplay and muted or it completely blocks the video feed
-            // We MUST set these as HTML attributes, not just JS properties, for mobile Safari
-            videoRef.current.setAttribute('autoplay', '');
-            videoRef.current.setAttribute('muted', '');
-            videoRef.current.setAttribute('playsinline', '');
-            videoRef.current.autoplay = true;
-            videoRef.current.playsInline = true;
-            videoRef.current.muted = true;
+          if (!activeCameraId) {
+            // Local webcam
+            const stream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: "user" }
+            });
+            streamRef.current = stream;
             
-            // On mobile, play() must sometimes be deferred slightly until the stream is ready
-            setTimeout(() => {
-              videoRef.current.play().catch(e => {
-                console.error("Mobile play() blocked:", e);
-                // Force play on next user interaction if blocked
-                document.body.addEventListener('touchstart', () => {
-                  videoRef.current.play().catch(console.error);
-                }, { once: true });
-              });
-            }, 50);
-            
-            setStreamError(null);
-            setIsStreaming(true);
-            toast.success("Surveillance Feed Started");
+            if (videoRef.current) {
+              videoRef.current.src = "";
+              videoRef.current.srcObject = stream;
+              videoRef.current.setAttribute('autoplay', '');
+              videoRef.current.setAttribute('muted', '');
+              videoRef.current.setAttribute('playsinline', '');
+              videoRef.current.autoplay = true;
+              videoRef.current.playsInline = true;
+              videoRef.current.muted = true;
+              
+              setTimeout(() => {
+                videoRef.current.play().catch(e => {
+                  console.error("Mobile play() blocked:", e);
+                  document.body.addEventListener('touchstart', () => {
+                    videoRef.current.play().catch(console.error);
+                  }, { once: true });
+                });
+              }, 50);
+            }
           }
+          
+          setStreamError(null);
+          setIsStreaming(true);
+          toast.success("Surveillance Feed Started");
         } catch (err) {
           console.error("Camera access denied or error:", err);
           setStreamError("Failed to access camera. Please check permissions.");
@@ -105,10 +101,9 @@ export const SurveillanceProvider = ({ children }) => {
       setStreamError("Failed to initialize camera.");
       setIsStreaming(false);
     }
-  }, [stopCamera]);
+  }, [stopCamera, activeCameraId]);
 
   const playSiren = useCallback(() => {
-    // Browsers block AudioContext unless explicitly triggered by user interaction
     if (!audioCtxRef.current) {
       audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)();
     }
@@ -145,13 +140,12 @@ export const SurveillanceProvider = ({ children }) => {
     if (!token) return;
 
     let wsUrl;
-    if (import.meta.env.VITE_API_URL) {
-      const urlObj = new URL(import.meta.env.VITE_API_URL);
-      const wsProtocol = urlObj.protocol === 'https:' ? 'wss:' : 'ws:';
-      wsUrl = `${wsProtocol}//${urlObj.host}/ws/surveillance?token=${token}`;
-    } else {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      wsUrl = `${protocol}//${window.location.host}/ws/surveillance?token=${token}`;
+    let urlBase = import.meta.env.VITE_API_URL ? new URL(import.meta.env.VITE_API_URL) : window.location;
+    const protocol = urlBase.protocol === 'https:' ? 'wss:' : 'ws:';
+    wsUrl = `${protocol}//${urlBase.host}/ws/surveillance?token=${token}`;
+    
+    if (activeCameraId) {
+      wsUrl += `&camera_id=${activeCameraId}`;
     }
     
     const ws = new WebSocket(wsUrl);
@@ -194,23 +188,27 @@ export const SurveillanceProvider = ({ children }) => {
     ws.onclose = () => {
       console.log("Global WebSocket Disconnected");
       if (isStreaming) {
-        // Simple reconnect backoff
         setTimeout(connectWebSocket, 2000);
       }
     };
     
     wsRef.current = ws;
-  }, [isStreaming, playSiren, stopSiren]);
+  }, [isStreaming, playSiren, stopSiren, activeCameraId]);
 
   useEffect(() => {
     let animationFrameId;
     let lastFrameTime = 0;
-    // TODO: 12 FPS is a sweet spot for bandwidth, but maybe we make this configurable later - Ayush
     const TARGET_FPS = 12; 
     const frameInterval = 1000 / TARGET_FPS;
 
     const processFrame = (timestamp) => {
       if (!isStreaming || !videoRef.current || !canvasRef.current || !wsRef.current) {
+        animationFrameId = requestAnimationFrame(processFrame);
+        return;
+      }
+
+      if (activeCameraId) {
+        // We are relying on RTSP push from backend, do not send frames
         animationFrameId = requestAnimationFrame(processFrame);
         return;
       }
@@ -225,7 +223,6 @@ export const SurveillanceProvider = ({ children }) => {
         return;
       }
 
-      // Ping-pong style: don't send next frame until backend responds. Stops queue buildup.
       if (wsRef.current.readyState === WebSocket.OPEN && !isWaitingForResponse.current) {
         lastFrameTime = timestamp;
         const video = videoRef.current;
@@ -235,7 +232,6 @@ export const SurveillanceProvider = ({ children }) => {
         let drawWidth = video.videoWidth;
         let drawHeight = video.videoHeight;
         
-        // Downscale to 640px to prevent 4K mobile cameras from murdering the network
         const MAX = 640;
         if (drawWidth > drawHeight && drawWidth > MAX) {
           drawHeight = Math.round(drawHeight * (MAX / drawWidth));
@@ -251,7 +247,6 @@ export const SurveillanceProvider = ({ children }) => {
         }
 
         ctx.drawImage(video, 0, 0, drawWidth, drawHeight);
-        
         const base64Image = canvas.toDataURL('image/jpeg', 0.5);
         
         isWaitingForResponse.current = true;
@@ -275,7 +270,7 @@ export const SurveillanceProvider = ({ children }) => {
     return () => {
       cancelAnimationFrame(animationFrameId);
     };
-  }, [isStreaming, connectWebSocket]);
+  }, [isStreaming, connectWebSocket, activeCameraId, lowLightMode]);
 
   const toggleSurveillance = () => {
     if (isStreaming) {
@@ -291,12 +286,14 @@ export const SurveillanceProvider = ({ children }) => {
     systemStats,
     faces,
     threats,
-    videoRef, // Provide ref so UI can attach
+    videoRef,
     toggleSurveillance,
     startCamera,
     stopCamera,
     lowLightMode,
-    setLowLightMode
+    setLowLightMode,
+    activeCameraId,
+    setActiveCameraId
   };
 
   return (

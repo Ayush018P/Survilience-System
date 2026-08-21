@@ -41,16 +41,10 @@ async def _verify_ws_token(token: str) -> dict:
 
 
 @router.websocket("/surveillance")
-async def surveillance_ws(websocket: WebSocket, token: str = None):
+async def surveillance_ws(websocket: WebSocket, token: str = None, camera_id: int = None):
     """
     WebSocket endpoint for real-time surveillance.
-    
-    Flow:
-    1. Client connects with JWT token
-    2. Client sends base64 encoded JPEG frames
-    3. Backend processes frame through AI pipeline
-    4. Backend sends recognition results back
-    5. Backend publishes events to Redis Pub/Sub for alerts
+    Supports both local Webcam frames (base64) and remote RTSP streams (background processing).
     """
     await websocket.accept()
     
@@ -67,38 +61,100 @@ async def surveillance_ws(websocket: WebSocket, token: str = None):
             "target_post_frames": 50
         }
         active_connections[websocket] = conn_state
-        logger.info(f"Surveillance WebSocket connected: {user['sub']}")
+        logger.info(f"Surveillance WebSocket connected: {user['sub']}, camera_id: {camera_id}")
     except Exception as e:
         logger.warning(f"WebSocket auth failed: {e}")
         await websocket.send_json({"error": str(e)})
-        await websocket.close(code=1008)  # Policy Violation
+        await websocket.close(code=1008)
         return
 
-    # In a real setup, we would instantiate the AI pipeline here.
-    # Since we are building incrementally, we'll import it dynamically.
     try:
         from backend.ai.pipeline import get_pipeline
         pipeline = get_pipeline()
     except ImportError:
         logger.warning("AI Pipeline not ready yet. Running in mock mode.")
         pipeline = None
+        
+    rtsp_task = None
+    org_id = user.get("org_id")
+    
+    # If a specific camera is selected, spawn a background task to process the RTSP stream
+    if camera_id:
+        from backend.database.session import SessionLocal
+        from backend.database import crud
+        
+        with SessionLocal() as db:
+            camera = db.query(crud.Camera).filter(crud.Camera.organization_id == org_id, crud.Camera.id == camera_id).first()
+            if not camera:
+                await websocket.send_json({"error": "Camera not found"})
+                await websocket.close(code=1008)
+                return
+            rtsp_url = camera.rtsp_url
+            
+        async def rtsp_processor():
+            cap = cv2.VideoCapture(rtsp_url)
+            frame_id = 0
+            try:
+                while True:
+                    ret, frame = cap.read()
+                    if not ret:
+                        await asyncio.sleep(0.1) # Reconnect logic could go here
+                        continue
+                        
+                    start_time = time.time()
+                    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    
+                    results = []
+                    threats = []
+                    if pipeline:
+                        with SessionLocal() as db:
+                            pipeline_results, pipeline_threats = await pipeline.process_frame_async(frame_rgb, db, org_id)
+                            results = [res.model_dump() for res in pipeline_results]
+                            threats = [t.model_dump() for t in pipeline_threats]
+                            
+                            # (DVR logic omitted for brevity in background worker, but could be added)
+                            
+                    process_time = (time.time() - start_time) * 1000
+                    frame_id += 1
+                    
+                    response = {
+                        "results": results,
+                        "threats": threats,
+                        "frame_id": frame_id,
+                        "processing_time_ms": round(process_time, 2),
+                        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "rtsp_frame": True # Flag to let UI know it's a backend frame
+                    }
+                    
+                    try:
+                        await websocket.send_json(response)
+                    except Exception:
+                        break # WebSocket closed
+                        
+                    await asyncio.sleep(0.01) # Yield to event loop
+            finally:
+                cap.release()
+                
+        rtsp_task = asyncio.create_task(rtsp_processor())
 
     try:
         while True:
             # 1. Receive JSON message with frame data
             data = await websocket.receive_json()
             
+            # If we are processing RTSP, we just ignore incoming frames, but we need to receive to handle disconnects
+            if camera_id:
+                continue
+                
             if "frame" not in data:
                 continue
                 
             frame_id = data.get("frame_id", 0)
             base64_img = data["frame"]
             
-            # Remove header if present (e.g., "data:image/jpeg;base64,...")
             if "," in base64_img:
                 base64_img = base64_img.split(",")[1]
                 
-            # 2. Decode base64 to numpy array (in thread to avoid blocking)
             start_time = time.time()
             img_bytes = base64.b64decode(base64_img)
             enhance_low_light = data.get("enhance_low_light", False)
@@ -128,12 +184,8 @@ async def surveillance_ws(websocket: WebSocket, token: str = None):
             results = []
             threats = []
             if pipeline:
-                # We will need the database session for pipeline to save events
-                # For WebSockets, we manage the session manually
                 from backend.database.session import SessionLocal
                 with SessionLocal() as db:
-                    # process_frame handles detection, SNN classification, and logging
-                    org_id = user.get("org_id")
                     pipeline_results, pipeline_threats = await pipeline.process_frame_async(frame_rgb, db, org_id)
                     results = [res.model_dump() for res in pipeline_results]
                     threats = [t.model_dump() for t in pipeline_threats]
@@ -141,31 +193,22 @@ async def surveillance_ws(websocket: WebSocket, token: str = None):
                     # DVR Logic
                     from backend.services.dvr_service import dvr_service
                     
-                    # Buffer the raw frame (max 50 frames kept automatically)
                     conn_state["frame_buffer"].append(frame_rgb)
-                    
-                    # Check if any threat was detected
                     has_threat = any(r.threat_level != 'green' for r in pipeline_results)
                     
                     if has_threat and not conn_state["is_recording"]:
-                        # Start recording session
-                        # Find the event_id that triggered it
                         threat_events = [r.event_id for r in pipeline_results if r.threat_level != 'green' and r.event_id]
                         if threat_events:
                             conn_state["is_recording"] = True
                             conn_state["recording_event_id"] = threat_events[0]
-                            # Copy the pre-incident buffer
                             conn_state["recording_frames"] = list(conn_state["frame_buffer"])
                             conn_state["post_frames_collected"] = 0
-                            logger.info(f"DVR triggered for event {threat_events[0]}. Collecting post-frames.")
                     
                     elif conn_state["is_recording"]:
-                        # Continue collecting post-incident frames
                         conn_state["recording_frames"].append(frame_rgb)
                         conn_state["post_frames_collected"] += 1
                         
                         if conn_state["post_frames_collected"] >= conn_state["target_post_frames"]:
-                            # Finish recording and spawn background compiler
                             asyncio.create_task(
                                 dvr_service.compile_and_save_dvr(
                                     conn_state["recording_event_id"], 
@@ -176,8 +219,7 @@ async def surveillance_ws(websocket: WebSocket, token: str = None):
                             conn_state["recording_frames"] = []
                             
             else:
-                # Mock response for testing UI before AI is ready
-                await asyncio.sleep(0.05)  # Simulate processing
+                await asyncio.sleep(0.05)
             
             process_time = (time.time() - start_time) * 1000
             
@@ -189,11 +231,9 @@ async def surveillance_ws(websocket: WebSocket, token: str = None):
                 "processing_time_ms": round(process_time, 2),
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             }
-
             
             await websocket.send_json(response)
             
-            # Update system metrics in Redis
             if redis_service.is_connected and frame_id % 10 == 0:
                 import psutil
                 await redis_service.update_metrics({
@@ -205,9 +245,10 @@ async def surveillance_ws(websocket: WebSocket, token: str = None):
 
     except WebSocketDisconnect:
         logger.info(f"Surveillance WebSocket disconnected: {active_connections.get(websocket, {}).get('sub')}")
-        if websocket in active_connections:
-            del active_connections[websocket]
     except Exception as e:
         logger.error(f"WebSocket error: {e}")
+    finally:
+        if rtsp_task:
+            rtsp_task.cancel()
         if websocket in active_connections:
             del active_connections[websocket]

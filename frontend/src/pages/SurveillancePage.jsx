@@ -13,34 +13,51 @@ const SurveillancePage = () => {
     videoRef, 
     toggleSurveillance,
     lowLightMode,
-    setLowLightMode
+    setLowLightMode,
+    activeCameraId,
+    setActiveCameraId,
+    stopCamera
   } = useSurveillance();
 
   const [isMirrored, setIsMirrored] = useState(true);
+  const [cameras, setCameras] = useState([]);
   const videoContainerRef = useRef(null);
+
+  useEffect(() => {
+    const fetchCameras = async () => {
+      try {
+        const { default: apiClient } = await import('../api/client');
+        const response = await apiClient.get('/cameras');
+        setCameras(response.data);
+      } catch (err) {
+        console.error("Failed to load cameras");
+      }
+    };
+    fetchCameras();
+  }, []);
 
   // When streaming is on, attach the global video element to our local container
   useEffect(() => {
     const container = videoContainerRef.current;
     const video = videoRef.current;
     
-    if (isStreaming && container && video) {
-      // Avoid reparenting if it's already there
+    // Only attach video element if using local webcam (no activeCameraId)
+    if (isStreaming && container && video && !activeCameraId) {
       if (!container.contains(video)) {
         container.innerHTML = '';
         container.appendChild(video);
         video.className = 'live-video';
       }
+    } else if (container && video && container.contains(video)) {
+      container.removeChild(video);
     }
     
-    // Cleanup: When navigating away from this page, remove the video node from the DOM 
-    // so it doesn't get stuck in a detached React tree state
     return () => {
       if (container && video && container.contains(video)) {
         container.removeChild(video);
       }
     };
-  }, [isStreaming, videoRef]);
+  }, [isStreaming, videoRef, activeCameraId]);
 
   return (
     <div className="surveillance-container">
@@ -49,9 +66,30 @@ const SurveillancePage = () => {
           <div className="video-header">
             <div className="flex-center" style={{ gap: '0.5rem' }}>
               <div className={`status-dot ${isStreaming ? 'active' : ''}`}></div>
-              <h3>Camera Feed 01 (Main Entrance)</h3>
+              <h3>
+                {activeCameraId 
+                  ? cameras.find(c => c.id === activeCameraId)?.name || 'CCTV Camera' 
+                  : 'Laptop Webcam (Demo)'}
+              </h3>
             </div>
-            <div className="video-controls" style={{ display: 'flex', gap: '0.5rem' }}>
+            <div className="video-controls" style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+              <select 
+                className="form-control" 
+                style={{ width: 'auto', padding: '0.4rem', backgroundColor: 'rgba(0,0,0,0.3)', border: '1px solid rgba(255,255,255,0.1)', color: 'white' }}
+                value={activeCameraId || ''}
+                onChange={(e) => {
+                  const val = e.target.value ? parseInt(e.target.value) : null;
+                  if (isStreaming) stopCamera(); // Force stop before switching
+                  setActiveCameraId(val);
+                }}
+                disabled={isStreaming}
+              >
+                <option value="">Laptop Webcam</option>
+                {cameras.map(cam => (
+                  <option key={cam.id} value={cam.id}>{cam.name}</option>
+                ))}
+              </select>
+              
               {isStreaming ? (
                 <button className="btn-danger" onClick={toggleSurveillance}>Stop Feed</button>
               ) : (
@@ -64,13 +102,15 @@ const SurveillancePage = () => {
               >
                 <Moon size={16} /> Night Vision
               </button>
-              <button 
-                className={`btn-secondary ${isMirrored ? 'active' : ''}`} 
-                onClick={() => setIsMirrored(!isMirrored)}
-                style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', backgroundColor: isMirrored ? 'rgba(59, 130, 246, 0.2)' : '', color: isMirrored ? '#60a5fa' : '' }}
-              >
-                Mirror
-              </button>
+              {!activeCameraId && (
+                <button 
+                  className={`btn-secondary ${isMirrored ? 'active' : ''}`} 
+                  onClick={() => setIsMirrored(!isMirrored)}
+                  style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', backgroundColor: isMirrored ? 'rgba(59, 130, 246, 0.2)' : '', color: isMirrored ? '#60a5fa' : '' }}
+                >
+                  Mirror
+                </button>
+              )}
             </div>
           </div>
 
@@ -86,12 +126,19 @@ const SurveillancePage = () => {
                 <p>Camera offline. Click 'Start Feed' to connect.</p>
               </div>
             ) : (
-              <div className="video-container" style={{ transform: isMirrored ? 'scaleX(-1)' : 'none' }}>
-                {/* The global video element gets injected here */}
-                <div ref={videoContainerRef} style={{ width: '100%', height: '100%' }}></div>
+              <div className="video-container" style={{ transform: (!activeCameraId && isMirrored) ? 'scaleX(-1)' : 'none', background: activeCameraId ? '#111' : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                {activeCameraId && (
+                  <div style={{ position: 'absolute', color: 'rgba(255,255,255,0.3)', textAlign: 'center', zIndex: 1 }}>
+                    <Video size={48} style={{ margin: '0 auto 1rem' }} />
+                    <p>Live RTSP Processing Active</p>
+                    <p style={{ fontSize: '0.8rem' }}>Frames are being processed directly on the server.</p>
+                  </div>
+                )}
+                {/* The global video element gets injected here if local webcam is used */}
+                <div ref={videoContainerRef} style={{ width: '100%', height: '100%', zIndex: 2 }}></div>
                 
                 {/* Bounding Boxes Overlay */}
-                <div className="overlay-container">
+                <div className="overlay-container" style={{ zIndex: 3 }}>
                   {/* Face Boxes */}
                   {faces.map((face, idx) => {
                     const vW = videoRef.current?.videoWidth || 640;
@@ -119,7 +166,7 @@ const SurveillancePage = () => {
                       >
                         <div className="bbox-label" style={{ 
                           backgroundColor: ['orange', 'red', 'critical'].includes(threatLevel) ? 'var(--alert-red)' : '',
-                          transform: isMirrored ? 'scaleX(-1)' : 'none'
+                          transform: (!activeCameraId && isMirrored) ? 'scaleX(-1)' : 'none'
                         }}>
                           <span className="name">{face.person_name}</span>
                           <span className="conf">{(face.confidence * 100).toFixed(1)}%</span>
@@ -127,7 +174,7 @@ const SurveillancePage = () => {
                         {threatLevel !== 'green' && threatLevel !== 'yellow' && (
                           <div className="threat-badge" style={{
                             position: 'absolute', top: '-25px', right: 0, background: 'var(--alert-red)', color: 'white', padding: '2px 6px', fontSize: '10px', borderRadius: '4px', fontWeight: 'bold',
-                            transform: isMirrored ? 'scaleX(-1)' : 'none'
+                            transform: (!activeCameraId && isMirrored) ? 'scaleX(-1)' : 'none'
                           }}>
                             {threatLevel.toUpperCase()} THREAT
                           </div>
@@ -161,7 +208,7 @@ const SurveillancePage = () => {
                       >
                         <div className="bbox-label" style={{ 
                           backgroundColor: 'var(--alert-red)',
-                          transform: isMirrored ? 'scaleX(-1)' : 'none'
+                          transform: (!activeCameraId && isMirrored) ? 'scaleX(-1)' : 'none'
                         }}>
                           <span className="name">WEAPON: {threat.label.toUpperCase()}</span>
                           <span className="conf">{(threat.confidence * 100).toFixed(1)}%</span>

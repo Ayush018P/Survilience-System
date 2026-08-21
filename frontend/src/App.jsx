@@ -18,6 +18,7 @@ import ThreatInsightsPage from './pages/ThreatInsightsPage';
 import AIAssistantPage from './pages/AIAssistantPage';
 import ModelManagementPage from './pages/ModelManagementPage';
 import SettingsPage from './pages/SettingsPage';
+import CamerasPage from './pages/CamerasPage';
 
 // Protected Route Wrapper
 const ProtectedRoute = ({ children }) => {
@@ -50,6 +51,7 @@ function AppRoutes() {
         <Route path="alerts" element={<AlertsPage />} />
         <Route path="users" element={<UsersPage />} />
         <Route path="users/register" element={<RegisterUserPage />} />
+        <Route path="cameras" element={<CamerasPage />} />
         <Route path="analytics" element={<AnalyticsPage />} />
         <Route path="threats" element={<ThreatInsightsPage />} />
         <Route path="assistant" element={<AIAssistantPage />} />

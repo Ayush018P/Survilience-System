@@ -6,13 +6,14 @@ Aggregates all API endpoints into a single router.
 
 from fastapi import APIRouter
 
-from backend.api import auth, users, training, surveillance, events, analytics, health, llm
+from backend.api import auth, users, training, surveillance, events, analytics, health, llm, cameras
 
 api_router = APIRouter()
 
 # Include all module routers
 api_router.include_router(auth.router)
 api_router.include_router(users.router)
+api_router.include_router(cameras.router)
 api_router.include_router(training.router)
 api_router.include_router(surveillance.router)  # includes /ws/surveillance
 api_router.include_router(events.router)        # includes /api/events and /api/events/ws

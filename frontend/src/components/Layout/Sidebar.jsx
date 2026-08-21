@@ -32,6 +32,7 @@ const Sidebar = ({ isOpen, closeSidebar }) => {
     { name: 'Alerts', path: '/alerts', icon: <Bell size={20} /> },
     { name: 'Users', path: '/users', icon: <Users size={20} /> },
     { name: 'Register User', path: '/users/register', icon: <UserPlus size={20} /> },
+    { name: 'Cameras', path: '/cameras', icon: <Video size={20} /> },
     { name: 'Analytics', path: '/analytics', icon: <BarChart2 size={20} /> },
     { name: 'Threat Insights', path: '/threats', icon: <ShieldAlert size={20} /> },
     { name: 'AI Assistant', path: '/assistant', icon: <Bot size={20} /> },
