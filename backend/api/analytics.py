@@ -1,7 +1,7 @@
 """
 NeuroGuard AI - Analytics API
 ==============================
-System performance and recognition statistics.
+System performance and recognition statistics scoped by organization.
 """
 
 from fastapi import APIRouter, Depends
@@ -21,37 +21,30 @@ async def get_analytics(
     db: Session = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    """
-    Get system-wide analytics for the dashboard.
-    Combines live metrics from Redis with historical data from SQLite.
-    """
-    # 1. Live system metrics from Redis (FPS, CPU, etc.)
+    org_id = user.get("org_id")
     sys_metrics = SystemMetrics()
     if redis_service.is_connected:
         cached_metrics = await redis_service.get_metrics()
         if cached_metrics:
             sys_metrics = SystemMetrics(**cached_metrics)
 
-    # 2. Database aggregates
-    total_users = crud.count_users(db)
+    total_subjects = crud.count_subjects(db, org_id)
     
-    # All-time events
-    recognized = crud.count_events_by_type(db, "recognized")
-    strangers = crud.count_events_by_type(db, "stranger")
+    recognized = crud.count_events_by_type(db, org_id, "recognized")
+    strangers = crud.count_events_by_type(db, org_id, "stranger")
     
     total_events = recognized + strangers
     
-    # 3. Accuracy Calculation (from latest active model)
+    # Accuracy from active model (Global)
     active_model = crud.get_active_model(db)
     accuracy = active_model.accuracy * 100 if active_model else 0.0
 
-    # 4. Chart Data
-    daily_counts = crud.get_daily_event_counts(db, days=7)
-    hourly_traffic = crud.get_hourly_traffic(db)
+    daily_counts = crud.get_daily_event_counts(db, org_id, days=7)
+    hourly_traffic = crud.get_hourly_traffic(db, org_id)
 
     return AnalyticsResponse(
         system_metrics=sys_metrics,
-        total_users=total_users,
+        total_subjects=total_subjects,
         total_events=total_events,
         total_recognized=recognized,
         total_strangers=strangers,
@@ -67,11 +60,9 @@ async def get_threat_analytics(
     db: Session = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    """
-    Get advanced threat intelligence metrics.
-    """
-    summary = crud.get_threat_analytics_summary(db, days=days)
-    recent = crud.get_recent_high_threats(db, limit=10)
+    org_id = user.get("org_id")
+    summary = crud.get_threat_analytics_summary(db, org_id, days=days)
+    recent = crud.get_recent_high_threats(db, org_id, limit=10)
     
     return ThreatAnalyticsResponse(
         average_threat_score=summary["average_threat_score"],

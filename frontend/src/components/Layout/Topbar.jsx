@@ -61,8 +61,8 @@ const Topbar = ({ toggleSidebar }) => {
             )}
           </div>
           <div className="user-info">
-            <span className="user-name">{user?.name || user?.username || 'Admin'}</span>
-            <span className="user-role">{user?.email || user?.role || 'Administrator'}</span>
+            <span className="user-name">{user?.name || user?.email || 'User'}</span>
+            <span className="user-role">{user?.role === 'org_owner' ? 'Organization Owner' : user?.role || 'User'}</span>
           </div>
 
           {showDropdown && (

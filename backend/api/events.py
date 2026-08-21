@@ -34,19 +34,22 @@ async def list_events(
     db: Session = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    """List surveillance events with optional filtering."""
+    org_id = user.get("org_id")
     start_date = datetime.utcnow() - timedelta(days=days)
     
     events = crud.get_events(
         db, 
+        organization_id=org_id,
         event_type=event_type, 
         start_date=start_date, 
         skip=skip, 
         limit=limit
     )
     
-    # We count manually here for simplicity, in production you'd use a real count query
-    total = crud.count_events_by_type(db, event_type, start_date) if event_type else crud.count_events_by_type(db, "recognized", start_date) + crud.count_events_by_type(db, "stranger", start_date)
+    if event_type:
+        total = crud.count_events_by_type(db, org_id, event_type, start_date)
+    else:
+        total = crud.count_events_by_type(db, org_id, "recognized", start_date) + crud.count_events_by_type(db, org_id, "stranger", start_date)
 
     return EventListResponse(
         events=[EventResponse.model_validate(e) for e in events],
@@ -60,21 +63,18 @@ async def export_events_csv(
     db: Session = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    """Export events as a CSV file."""
+    org_id = user.get("org_id")
     start_date = datetime.utcnow() - timedelta(days=days)
-    events = crud.get_events(db, start_date=start_date, limit=10000)
+    events = crud.get_events(db, organization_id=org_id, start_date=start_date, limit=10000)
     
-    # Create CSV in memory
     output = io.StringIO()
     writer = csv.writer(output)
     
-    # Header
     writer.writerow([
         "ID", "Timestamp", "Type", "Person Name", "Confidence", 
         "SNN Score", "Cosine Score", "Snapshot Path"
     ])
     
-    # Data rows
     for e in events:
         writer.writerow([
             e.id,
@@ -88,8 +88,6 @@ async def export_events_csv(
         ])
         
     output.seek(0)
-    
-    # Return as downloadable file
     timestamp_str = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
     filename = f"neuroguard_events_{timestamp_str}.csv"
     
@@ -105,20 +103,15 @@ async def download_incident_report(
     db: Session = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    """Generate and download a PDF Incident Report."""
+    org_id = user.get("org_id")
     from backend.services.reporting_service import reporting_service
     from fastapi.responses import FileResponse
     from fastapi import HTTPException, status
     
-    event = crud.get_events(db, skip=0, limit=1) # Need to get by ID
-    # crud.py doesn't have get_event by id, let's just query it
-    event = db.query(crud.Event).filter(crud.Event.id == event_id).first()
+    event = db.query(crud.Event).filter(crud.Event.organization_id == org_id, crud.Event.id == event_id).first()
     
     if not event:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Event {event_id} not found"
-        )
+        raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
         
     try:
         pdf_path = reporting_service.generate_incident_report(event)
@@ -131,48 +124,31 @@ async def download_incident_report(
         )
     except Exception as e:
         logger.error(f"Failed to generate report: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to generate incident report PDF."
-        )
+        raise HTTPException(status_code=500, detail="Failed to generate incident report PDF.")
 
 @router.get("/{event_id}/video")
 async def stream_incident_video(
     event_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: dict = Depends(get_current_user),
 ):
-    """Serve the DVR MP4 video for an incident."""
+    org_id = user.get("org_id")
     import os
     from fastapi.responses import FileResponse
     from fastapi import HTTPException, status
     
-    event = db.query(crud.Event).filter(crud.Event.id == event_id).first()
+    event = db.query(crud.Event).filter(crud.Event.organization_id == org_id, crud.Event.id == event_id).first()
     
     if not event or not event.video_path or not os.path.exists(event.video_path):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Video not found for this event"
-        )
+        raise HTTPException(status_code=404, detail="Video not found for this event")
         
-    return FileResponse(
-        path=event.video_path,
-        media_type="video/mp4"
-    )
-
-# =============================================================================
-# Live Events WebSocket (Pub/Sub)
-# =============================================================================
+    return FileResponse(path=event.video_path, media_type="video/mp4")
 
 @router.websocket("/ws")
 async def live_events_ws(websocket: WebSocket, token: str = None):
-    """
-    Subscribe to real-time events via Redis Pub/Sub.
-    Used by the Alerts dashboard to show notifications instantly.
-    """
     await websocket.accept()
     
     try:
-        # We need the inner verify token logic without dependency injection
         from backend.api.surveillance import _verify_ws_token
         user = await _verify_ws_token(token)
     except Exception as e:
@@ -182,18 +158,17 @@ async def live_events_ws(websocket: WebSocket, token: str = None):
 
     if not redis_service.is_connected:
         await websocket.send_json({"error": "Redis unavailable. Real-time events disabled."})
-        # Keep connection open but it won't receive events
         while True:
             try:
-                await websocket.receive_text() # keep-alive loop
+                await websocket.receive_text()
             except WebSocketDisconnect:
                 break
         return
 
     try:
-        # Create a task to listen to Redis and forward to WebSocket
         async for event_data in redis_service.subscribe_events():
-            await websocket.send_json(event_data)
+            if event_data.get("organization_id") == user.get("org_id"):
+                await websocket.send_json(event_data)
             
     except WebSocketDisconnect:
         logger.info(f"Live events WebSocket disconnected for {user['sub']}")

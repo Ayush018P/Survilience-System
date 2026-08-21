@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 
 # =============================================================================
-# Authentication
+# Authentication & SaaS
 # =============================================================================
 
 class GoogleLoginRequest(BaseModel):
@@ -29,14 +29,56 @@ class TokenResponse(BaseModel):
     name: Optional[str] = None
     email: Optional[str] = None
     picture: Optional[str] = None
+    organization_id: Optional[int] = None
+
+
+class OrganizationResponse(BaseModel):
+    id: int
+    name: str
+    created_at: datetime.datetime
+
+    class Config:
+        from_attributes = True
+
+
+class AppUserResponse(BaseModel):
+    id: int
+    email: str
+    name: str
+    picture: Optional[str] = None
+    role: str
+    organization_id: int
+    created_at: datetime.datetime
+
+    class Config:
+        from_attributes = True
+
+
+class CameraCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    rtsp_url: str = Field(..., min_length=1, max_length=500)
+    location: Optional[str] = None
+
+
+class CameraResponse(BaseModel):
+    id: int
+    name: str
+    rtsp_url: str
+    location: Optional[str] = None
+    is_active: bool
+    organization_id: int
+    created_at: datetime.datetime
+
+    class Config:
+        from_attributes = True
 
 
 # =============================================================================
-# Users
+# Subjects (Faces)
 # =============================================================================
 
-class UserCreate(BaseModel):
-    """Request to register a new user."""
+class SubjectCreate(BaseModel):
+    """Request to register a new subject (face)."""
     name: str = Field(..., min_length=1, max_length=100, examples=["John Doe"])
     employee_id: str = Field(..., min_length=1, max_length=50, examples=["EMP001"])
     department: str = Field(..., min_length=1, max_length=100, examples=["Engineering"])
@@ -46,8 +88,8 @@ class UserCreate(BaseModel):
     zone_access_level: str = Field(default="public", max_length=50)
 
 
-class UserUpdate(BaseModel):
-    """Request to update user fields."""
+class SubjectUpdate(BaseModel):
+    """Request to update subject fields."""
     name: Optional[str] = Field(None, max_length=100)
     department: Optional[str] = Field(None, max_length=100)
     role: Optional[str] = Field(None, max_length=50)
@@ -56,8 +98,8 @@ class UserUpdate(BaseModel):
     zone_access_level: Optional[str] = Field(None, max_length=50)
 
 
-class UserResponse(BaseModel):
-    """Single user response."""
+class SubjectResponse(BaseModel):
+    """Single subject response."""
     id: int
     name: str
     employee_id: str
@@ -69,15 +111,16 @@ class UserResponse(BaseModel):
     photo_path: Optional[str] = None
     embedding_count: int = 0
     has_centroid: bool = False
+    organization_id: int
     created_at: datetime.datetime
 
     class Config:
         from_attributes = True
 
 
-class UserListResponse(BaseModel):
-    """Paginated user list response."""
-    users: List[UserResponse]
+class SubjectListResponse(BaseModel):
+    """Paginated subject list response."""
+    subjects: List[SubjectResponse]
     total: int
 
 
@@ -113,7 +156,8 @@ class TrainingStatus(BaseModel):
 class EventResponse(BaseModel):
     """Single event response."""
     id: int
-    user_id: Optional[int] = None
+    subject_id: Optional[int] = None
+    organization_id: int
     event_type: str
     person_name: Optional[str] = None
     confidence: float
@@ -161,7 +205,7 @@ class SystemMetrics(BaseModel):
 class AnalyticsResponse(BaseModel):
     """Full analytics response."""
     system_metrics: SystemMetrics
-    total_users: int = 0
+    total_subjects: int = 0
     total_events: int = 0
     total_recognized: int = 0
     total_strangers: int = 0
@@ -312,5 +356,3 @@ class HealthResponse(BaseModel):
     redis: str = "connected"
     ai_pipeline: str = "ready"
     uptime_seconds: float = 0.0
-
-

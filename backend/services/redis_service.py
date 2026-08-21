@@ -103,21 +103,21 @@ class RedisService:
     # =========================================================================
 
     async def cache_centroid(
-        self, user_id: int, centroid: np.ndarray, name: str
+        self, subject_key: str, centroid: np.ndarray, name: str
     ) -> None:
         if self._fallback_mode:
-            self._fallback_centroids[user_id] = (centroid, name)
+            self._fallback_centroids[subject_key] = (centroid, name)
             return
 
         try:
-            key = f"{CENTROID_PREFIX}{user_id}"
+            key = f"{CENTROID_PREFIX}{subject_key}"
             await self._client.set(key, centroid.astype(np.float32).tobytes())
-            await self._client.hset(CENTROID_NAMES_KEY, str(user_id), name)
-            logger.debug(f"Cached centroid for user_id={user_id} ({name})")
+            await self._client.hset(CENTROID_NAMES_KEY, subject_key, name)
+            logger.debug(f"Cached centroid for subject_key={subject_key} ({name})")
         except Exception as e:
             logger.error(f"Failed to cache centroid: {e}")
 
-    async def get_all_cached_centroids(self) -> Dict[int, tuple]:
+    async def get_all_cached_centroids(self) -> Dict[str, tuple]:
         if self._fallback_mode:
             return dict(self._fallback_centroids)
 
@@ -125,31 +125,31 @@ class RedisService:
             centroids = {}
             names = await self._client.hgetall(CENTROID_NAMES_KEY)
 
-            for user_id_bytes, name_bytes in names.items():
-                user_id = int(user_id_bytes.decode() if isinstance(user_id_bytes, bytes) else user_id_bytes)
+            for subject_key_bytes, name_bytes in names.items():
+                subject_key = subject_key_bytes.decode() if isinstance(subject_key_bytes, bytes) else subject_key_bytes
                 name = name_bytes.decode() if isinstance(name_bytes, bytes) else name_bytes
 
-                key = f"{CENTROID_PREFIX}{user_id}"
+                key = f"{CENTROID_PREFIX}{subject_key}"
                 vector_bytes = await self._client.get(key)
 
                 if vector_bytes:
                     vector = np.frombuffer(vector_bytes, dtype=np.float32)
-                    centroids[user_id] = (vector, name)
+                    centroids[subject_key] = (vector, name)
 
             return centroids
         except Exception as e:
             logger.error(f"Failed to load cached centroids: {e}")
             return {}
 
-    async def invalidate_centroid(self, user_id: int) -> None:
+    async def invalidate_centroid(self, subject_key: str) -> None:
         if self._fallback_mode:
-            self._fallback_centroids.pop(user_id, None)
+            self._fallback_centroids.pop(subject_key, None)
             return
 
         try:
-            await self._client.delete(f"{CENTROID_PREFIX}{user_id}")
-            await self._client.hdel(CENTROID_NAMES_KEY, str(user_id))
-            logger.debug(f"Invalidated centroid cache for user_id={user_id}")
+            await self._client.delete(f"{CENTROID_PREFIX}{subject_key}")
+            await self._client.hdel(CENTROID_NAMES_KEY, subject_key)
+            logger.debug(f"Invalidated centroid cache for subject_key={subject_key}")
         except Exception as e:
             logger.error(f"Failed to invalidate centroid: {e}")
 

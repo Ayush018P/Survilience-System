@@ -1,7 +1,7 @@
 """
-NeuroGuard AI - Users API
-===========================
-CRUD endpoints for registered users and face registration.
+NeuroGuard AI - Users/Subjects API
+===================================
+CRUD endpoints for registered subjects (faces).
 """
 
 import logging
@@ -18,40 +18,40 @@ from backend.config import settings
 from backend.database import crud
 from backend.database.session import get_db
 from backend.schemas.schemas import (
-    UserCreate,
-    UserListResponse,
-    UserResponse,
-    UserUpdate,
+    SubjectCreate,
+    SubjectListResponse,
+    SubjectResponse,
+    SubjectUpdate,
 )
 from backend.services.auth_service import get_current_user
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/users", tags=["Users"])
+router = APIRouter(prefix="/api/users", tags=["Subjects"])
 
 
-def _user_to_response(user, db: Session) -> UserResponse:
-    """Convert a User ORM model to a response schema."""
-    embeddings = crud.get_user_embeddings(db, user.id)
-    centroid = crud.get_user_centroid(db, user.id)
-    return UserResponse(
-        id=user.id,
-        name=user.name,
-        employee_id=user.employee_id,
-        department=user.department,
-        role=user.role,
-        risk_level=user.risk_level,
-        watchlist_reason=user.watchlist_reason,
-        zone_access_level=user.zone_access_level,
-        photo_path=user.photo_path,
+def _subject_to_response(subject, db: Session) -> SubjectResponse:
+    embeddings = crud.get_subject_embeddings(db, subject.organization_id, subject.id)
+    centroid = crud.get_subject_centroid(db, subject.organization_id, subject.id)
+    return SubjectResponse(
+        id=subject.id,
+        name=subject.name,
+        employee_id=subject.employee_id,
+        department=subject.department,
+        role=subject.role,
+        risk_level=subject.risk_level,
+        watchlist_reason=subject.watchlist_reason,
+        zone_access_level=subject.zone_access_level,
+        photo_path=subject.photo_path,
         embedding_count=len(embeddings),
         has_centroid=centroid is not None,
-        created_at=user.created_at,
+        organization_id=subject.organization_id,
+        created_at=subject.created_at,
     )
 
 
-@router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-async def register_user(
+@router.post("/register", response_model=SubjectResponse, status_code=status.HTTP_201_CREATED)
+async def register_subject(
     name: str = Form(...),
     employee_id: str = Form(...),
     department: str = Form(...),
@@ -63,39 +63,22 @@ async def register_user(
     db: Session = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    """
-    Register a new person with face photos.
-
-    Upload 5-50 face photos. The system will:
-    1. Detect faces using MTCNN
-    2. Extract 512-d embeddings using InceptionResnetV1
-    3. Compute a centroid embedding
-    4. Store everything in the database
-    5. Cache the centroid in Redis
-    """
-    # Check for duplicate employee ID
-    existing = crud.get_user_by_employee_id(db, employee_id)
+    org_id = user.get("org_id")
+    
+    existing = crud.get_subject_by_employee_id(db, org_id, employee_id)
     if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Employee ID '{employee_id}' is already registered",
-        )
+        raise HTTPException(status_code=409, detail=f"Employee ID '{employee_id}' is already registered")
 
     if len(photos) < 1:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="At least 1 photo is required",
-        )
+        raise HTTPException(status_code=400, detail="At least 1 photo is required")
 
-    # Save the first photo as the user's profile photo
-    photo_dir = Path(settings.PHOTO_DIR) / employee_id
+    photo_dir = Path(settings.PHOTO_DIR) / str(org_id) / employee_id
     photo_dir.mkdir(parents=True, exist_ok=True)
 
     photo_path = None
     saved_paths = []
 
     for i, photo in enumerate(photos):
-        # Validate file type
         if photo.content_type not in ["image/jpeg", "image/png", "image/webp"]:
             continue
 
@@ -103,7 +86,6 @@ async def register_user(
         file_path = photo_dir / filename
         content = await photo.read()
 
-        # Save the image file
         with open(file_path, "wb") as f:
             f.write(content)
         saved_paths.append(str(file_path))
@@ -112,14 +94,11 @@ async def register_user(
             photo_path = str(file_path)
 
     if not saved_paths:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No valid image files were uploaded",
-        )
+        raise HTTPException(status_code=400, detail="No valid image files were uploaded")
 
-    # Create the user record
-    db_user = crud.create_user(
+    db_subject = crud.create_subject(
         db=db,
+        organization_id=org_id,
         name=name,
         employee_id=employee_id,
         department=department,
@@ -130,10 +109,8 @@ async def register_user(
         photo_path=photo_path,
     )
 
-    # Process face embeddings
     try:
         from backend.ai.pipeline import get_pipeline
-
         pipeline = get_pipeline()
         all_embeddings = []
 
@@ -150,76 +127,68 @@ async def register_user(
             embeddings_array = np.array(all_embeddings)
             centroid = pipeline.embedder.compute_centroid(embeddings_array)
 
-            # Store in database
-            crud.store_embeddings_batch(db, db_user.id, embeddings_array, centroid)
+            crud.store_embeddings_batch(db, org_id, db_subject.id, embeddings_array, centroid)
 
-            # Cache in Redis
             from backend.services.redis_service import redis_service
-
-            await redis_service.cache_centroid(db_user.id, centroid, name)
-
-            logger.info(
-                f"Registered {name}: {len(all_embeddings)} embeddings extracted"
-            )
+            # Redis key is now string
+            await redis_service.cache_centroid(f"{org_id}:{db_subject.id}", centroid, name)
+            logger.info(f"Registered {name}: {len(all_embeddings)} embeddings extracted")
         else:
             logger.warning(f"No faces detected in uploaded photos for {name}")
 
     except Exception as e:
         logger.error(f"Face embedding extraction failed: {e}")
-        # User is still created, embeddings can be added later
 
-    return _user_to_response(db_user, db)
+    return _subject_to_response(db_subject, db)
 
 
-@router.get("", response_model=UserListResponse)
-async def list_users(
+@router.get("", response_model=SubjectListResponse)
+async def list_subjects(
     skip: int = 0,
     limit: int = 100,
     search: Optional[str] = None,
     db: Session = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    """List all registered users with optional search."""
+    org_id = user.get("org_id")
     if search:
-        users = crud.search_users(db, search)
+        subjects = crud.search_subjects(db, org_id, search)
     else:
-        users = crud.get_all_users(db, skip=skip, limit=limit)
+        subjects = crud.get_all_subjects(db, org_id, skip=skip, limit=limit)
 
-    total = crud.count_users(db)
+    total = crud.count_subjects(db, org_id)
 
-    return UserListResponse(
-        users=[_user_to_response(u, db) for u in users],
+    return SubjectListResponse(
+        subjects=[_subject_to_response(u, db) for u in subjects],
         total=total,
     )
 
 
-@router.get("/{user_id}", response_model=UserResponse)
-async def get_user(
-    user_id: int,
+@router.get("/{subject_id}", response_model=SubjectResponse)
+async def get_subject(
+    subject_id: int,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    user: dict = Depends(get_current_user),
 ):
-    """Get a specific user by ID."""
-    db_user = crud.get_user(db, user_id)
-    if db_user is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User {user_id} not found",
-        )
-    return _user_to_response(db_user, db)
+    org_id = user.get("org_id")
+    db_subject = crud.get_subject(db, org_id, subject_id)
+    if db_subject is None:
+        raise HTTPException(status_code=404, detail=f"Subject {subject_id} not found")
+    return _subject_to_response(db_subject, db)
 
 
-@router.put("/{user_id}", response_model=UserResponse)
-async def update_user(
-    user_id: int,
-    update: UserUpdate,
+@router.put("/{subject_id}", response_model=SubjectResponse)
+async def update_subject(
+    subject_id: int,
+    update: SubjectUpdate,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    user: dict = Depends(get_current_user),
 ):
-    """Update user information."""
-    db_user = crud.update_user(
+    org_id = user.get("org_id")
+    db_subject = crud.update_subject(
         db,
-        user_id,
+        org_id,
+        subject_id,
         name=update.name,
         department=update.department,
         role=update.role,
@@ -227,32 +196,23 @@ async def update_user(
         watchlist_reason=update.watchlist_reason,
         zone_access_level=update.zone_access_level,
     )
-    if db_user is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User {user_id} not found",
-        )
-    return _user_to_response(db_user, db)
+    if db_subject is None:
+        raise HTTPException(status_code=404, detail=f"Subject {subject_id} not found")
+    return _subject_to_response(db_subject, db)
 
 
-@router.delete("/{user_id}")
-async def delete_user(
-    user_id: int,
+@router.delete("/{subject_id}")
+async def delete_subject(
+    subject_id: int,
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    user: dict = Depends(get_current_user),
 ):
-    """Delete a user and all associated data (embeddings, events)."""
-    # Invalidate Redis cache
+    org_id = user.get("org_id")
     from backend.services.redis_service import redis_service
+    await redis_service.invalidate_centroid(f"{org_id}:{subject_id}")
 
-    await redis_service.invalidate_centroid(user_id)
-
-    # Delete from database (cascading)
-    success = crud.delete_user(db, user_id)
+    success = crud.delete_subject(db, org_id, subject_id)
     if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User {user_id} not found",
-        )
+        raise HTTPException(status_code=404, detail=f"Subject {subject_id} not found")
 
-    return {"message": f"User {user_id} deleted successfully"}
+    return {"message": f"Subject {subject_id} deleted successfully"}

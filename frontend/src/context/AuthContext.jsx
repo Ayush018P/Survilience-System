@@ -9,16 +9,35 @@ export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
+  const decodeJwt = (token) => {
+    try {
+      const base64Url = token.split('.')[1];
+      const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+      const jsonPayload = decodeURIComponent(atob(base64).split('').map(function(c) {
+          return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
+      }).join(''));
+      return JSON.parse(jsonPayload);
+    } catch (e) {
+      return null;
+    }
+  };
+
   useEffect(() => {
     // Check if token exists on mount
     const token = localStorage.getItem('token');
     if (token) {
-      const storedUser = localStorage.getItem('user');
-      setIsAuthenticated(true);
-      if (storedUser) {
-        setUser(JSON.parse(storedUser));
+      const decoded = decodeJwt(token);
+      if (decoded) {
+        setIsAuthenticated(true);
+        setUser({ 
+          name: decoded.name || 'User', 
+          email: decoded.sub, 
+          picture: decoded.picture, 
+          role: decoded.role || 'user' 
+        });
       } else {
-        setUser({ name: 'Admin', role: 'admin' });
+        localStorage.removeItem('token');
+        setIsAuthenticated(false);
       }
     }
     setLoading(false);

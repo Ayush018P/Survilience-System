@@ -91,25 +91,32 @@ class AIPipeline:
             self.engine = HybridDecisionEngine(device=self.device)
             return False
 
-    async def _get_centroids(self, db: Session) -> Dict[int, Tuple[np.ndarray, str]]:
+    async def _get_centroids(self, db: Session, org_id: int) -> Dict[int, Tuple[np.ndarray, str]]:
         """Fetch centroids from Redis cache, fallback to SQLite."""
         if redis_service.is_connected:
             cached = await redis_service.get_all_cached_centroids()
             if cached:
-                return cached
+                # Filter by org_id and parse subject_id
+                filtered = {}
+                for k, v in cached.items():
+                    if k.startswith(f"{org_id}:"):
+                        sub_id = int(k.split(":")[1])
+                        filtered[sub_id] = v
+                if filtered:
+                    return filtered
                 
         # Fallback to DB
         logger.debug("Centroids cache miss, loading from DB")
-        centroids = crud.get_all_centroids(db)
+        centroids = crud.get_all_centroids(db, org_id)
         
         # Repopulate cache
         if redis_service.is_connected:
             for uid, (vec, name) in centroids.items():
-                await redis_service.cache_centroid(uid, vec, name)
+                await redis_service.cache_centroid(f"{org_id}:{uid}", vec, name)
                 
         return centroids
 
-    async def process_frame_async(self, frame_rgb: np.ndarray, db: Session) -> List[RecognitionResult]:
+    async def process_frame_async(self, frame_rgb: np.ndarray, db: Session, org_id: int) -> List[RecognitionResult]:
         # Engine lazy-load. Keeps the API fast on boot but hits us on the first frame.
         if self.engine is None:
             self.load_active_model(db)
@@ -124,7 +131,7 @@ class AIPipeline:
         hybrid_start_time = time.perf_counter()
         
         # Pull centroids - this hits Redis 99% of the time, so it's basically free
-        centroids = await self._get_centroids(db)
+        centroids = await self._get_centroids(db, org_id)
         
         # Pushing the actual AI math to a separate thread because YOLO + ResNet + SNN blocks the entire FastAPI loop for 200ms otherwise.
         def _run_ai_pipeline(img):
@@ -181,7 +188,7 @@ class AIPipeline:
             risk_level = 0
             zone_access_level = "public"
             if decision.person_id:
-                user = crud.get_user(db, decision.person_id)
+                user = crud.get_subject(db, org_id, decision.person_id)
                 if user:
                     risk_level = user.risk_level
                     zone_access_level = user.zone_access_level
@@ -203,12 +210,12 @@ class AIPipeline:
             results.append(result)
             
             # 6. Log Events asynchronously
-            event_id = await self._log_event(frame_rgb, result, face.bbox, db)
+            event_id = await self._log_event(frame_rgb, result, face.bbox, db, org_id)
             result.event_id = event_id
             
         return results, threats_response
         
-    async def _log_event(self, frame: np.ndarray, result: RecognitionResult, bbox: BoundingBox, db: Session):
+    async def _log_event(self, frame: np.ndarray, result: RecognitionResult, bbox: BoundingBox, db: Session, org_id: int):
         event_type = "stranger" if result.is_stranger else "recognized"
         
         # TODO: We are currently hammering the database if someone stands in front of the camera for 10 minutes.
@@ -239,9 +246,10 @@ class AIPipeline:
         try:
             event_record = crud.create_event(
                 db=db,
+                organization_id=org_id,
                 event_type=event_type,
                 confidence=result.confidence,
-                user_id=result.person_id,
+                subject_id=result.person_id,
                 person_name=result.person_name,
                 snn_score=result.snn_score,
                 cosine_score=result.cosine_score,

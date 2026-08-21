@@ -1,7 +1,8 @@
 """
 NeuroGuard AI - Database ORM Models
 ====================================
-SQLAlchemy models for Users, Embeddings, Events, and Model Records.
+SQLAlchemy models for SaaS Multi-Tenancy (Organizations, AppUsers)
+and Surveillance Data (Subjects, Events, Embeddings, Cameras).
 """
 
 import datetime
@@ -27,43 +28,110 @@ class Base(DeclarativeBase):
     pass
 
 
-class User(Base):
-    """Registered person in the surveillance system."""
-    __tablename__ = "users"
+class Organization(Base):
+    """A tenant/company using the SaaS platform."""
+    __tablename__ = "organizations"
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    name: str = Column(String(100), nullable=False)
+    created_at: datetime.datetime = Column(
+        DateTime, default=datetime.datetime.utcnow, nullable=False
+    )
+
+    app_users = relationship("AppUser", back_populates="organization", cascade="all, delete-orphan")
+    cameras = relationship("Camera", back_populates="organization", cascade="all, delete-orphan")
+    subjects = relationship("Subject", back_populates="organization", cascade="all, delete-orphan")
+    events = relationship("Event", back_populates="organization", cascade="all, delete-orphan")
+    embeddings = relationship("Embedding", back_populates="organization", cascade="all, delete-orphan")
+
+    def __repr__(self) -> str:
+        return f"<Organization(id={self.id}, name='{self.name}')>"
+
+
+class AppUser(Base):
+    """A user logging into the SaaS dashboard (e.g., via Google)."""
+    __tablename__ = "app_users"
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    email: str = Column(String(255), unique=True, nullable=False, index=True)
+    name: str = Column(String(100), nullable=False)
+    picture: Optional[str] = Column(String(500), nullable=True)
+    role: str = Column(String(50), nullable=False, default="admin")  # org_owner, admin, viewer
+    
+    organization_id: int = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    organization = relationship("Organization", back_populates="app_users")
+
+    created_at: datetime.datetime = Column(
+        DateTime, default=datetime.datetime.utcnow, nullable=False
+    )
+
+    def __repr__(self) -> str:
+        return f"<AppUser(email='{self.email}', org_id={self.organization_id})>"
+
+
+class Camera(Base):
+    """An IP Camera (RTSP) registered to an organization."""
+    __tablename__ = "cameras"
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    name: str = Column(String(100), nullable=False)
+    rtsp_url: str = Column(String(500), nullable=False)
+    location: Optional[str] = Column(String(100), nullable=True)
+    is_active: bool = Column(Integer, default=1, nullable=False)
+    
+    organization_id: int = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    organization = relationship("Organization", back_populates="cameras")
+
+    created_at: datetime.datetime = Column(
+        DateTime, default=datetime.datetime.utcnow, nullable=False
+    )
+
+
+class Subject(Base):
+    """Registered person in the surveillance system (Faces)."""
+    __tablename__ = "subjects"
 
     id: int = Column(Integer, primary_key=True, autoincrement=True)
     name: str = Column(String(100), nullable=False, index=True)
-    employee_id: str = Column(String(50), unique=True, nullable=False, index=True)
+    employee_id: str = Column(String(50), nullable=False, index=True) # Removed unique=True to allow same ID across orgs
     department: str = Column(String(100), nullable=False)
     role: str = Column(String(50), nullable=False, default="employee")
     photo_path: Optional[str] = Column(String(500), nullable=True)
     risk_level: int = Column(Integer, nullable=False, default=0)
     watchlist_reason: Optional[str] = Column(String(255), nullable=True)
     zone_access_level: str = Column(String(50), nullable=False, default="public")
+    
+    organization_id: int = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    organization = relationship("Organization", back_populates="subjects")
+
     created_at: datetime.datetime = Column(
         DateTime, default=datetime.datetime.utcnow, nullable=False
     )
 
     # Relationships
     embeddings = relationship(
-        "Embedding", back_populates="user", cascade="all, delete-orphan"
+        "Embedding", back_populates="subject", cascade="all, delete-orphan"
     )
     events = relationship(
-        "Event", back_populates="user", cascade="all, delete-orphan"
+        "Event", back_populates="subject", cascade="all, delete-orphan"
     )
 
     def __repr__(self) -> str:
-        return f"<User(id={self.id}, name='{self.name}', dept='{self.department}')>"
+        return f"<Subject(id={self.id}, name='{self.name}', org_id={self.organization_id})>"
 
 
 class Embedding(Base):
-    """Face embedding vectors for a registered user."""
+    """Face embedding vectors for a registered subject."""
     __tablename__ = "embeddings"
 
     id: int = Column(Integer, primary_key=True, autoincrement=True)
-    user_id: int = Column(
-        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    subject_id: int = Column(
+        Integer, ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    
+    organization_id: int = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    organization = relationship("Organization", back_populates="embeddings")
+    
     vector = Column(Vector(512), nullable=False)  # pgvector handles numpy arrays
     is_centroid: bool = Column(Integer, default=0, nullable=False)  # SQLite bool
     created_at: datetime.datetime = Column(
@@ -71,10 +139,10 @@ class Embedding(Base):
     )
 
     # Relationships
-    user = relationship("User", back_populates="embeddings")
+    subject = relationship("Subject", back_populates="embeddings")
 
     def __repr__(self) -> str:
-        return f"<Embedding(id={self.id}, user_id={self.user_id}, centroid={self.is_centroid})>"
+        return f"<Embedding(id={self.id}, subject_id={self.subject_id})>"
 
 
 class Event(Base):
@@ -82,9 +150,13 @@ class Event(Base):
     __tablename__ = "events"
 
     id: int = Column(Integer, primary_key=True, autoincrement=True)
-    user_id: Optional[int] = Column(
-        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    subject_id: Optional[int] = Column(
+        Integer, ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    
+    organization_id: int = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    organization = relationship("Organization", back_populates="events")
+
     event_type: str = Column(
         String(20), nullable=False, index=True
     )  # "recognized" | "stranger"
@@ -111,12 +183,11 @@ class Event(Base):
     )
 
     # Relationships
-    user = relationship("User", back_populates="events")
+    subject = relationship("Subject", back_populates="events")
 
     def __repr__(self) -> str:
         return (
-            f"<Event(id={self.id}, type='{self.event_type}', "
-            f"confidence={self.confidence:.2f})>"
+            f"<Event(id={self.id}, org_id={self.organization_id}, type='{self.event_type}')>"
         )
 
 
@@ -137,9 +208,3 @@ class ModelRecord(Base):
     created_at: datetime.datetime = Column(
         DateTime, default=datetime.datetime.utcnow, nullable=False
     )
-
-    def __repr__(self) -> str:
-        return (
-            f"<ModelRecord(id={self.id}, v='{self.version}', "
-            f"acc={self.accuracy:.2f}, active={self.is_active})>"
-        )

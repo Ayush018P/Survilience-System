@@ -133,7 +133,8 @@ async def surveillance_ws(websocket: WebSocket, token: str = None):
                 from backend.database.session import SessionLocal
                 with SessionLocal() as db:
                     # process_frame handles detection, SNN classification, and logging
-                    pipeline_results, pipeline_threats = await pipeline.process_frame_async(frame_rgb, db)
+                    org_id = user.get("org_id")
+                    pipeline_results, pipeline_threats = await pipeline.process_frame_async(frame_rgb, db, org_id)
                     results = [res.model_dump() for res in pipeline_results]
                     threats = [t.model_dump() for t in pipeline_threats]
                     
