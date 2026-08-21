@@ -26,6 +26,9 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     expires_in: int = Field(..., description="Token lifetime in seconds")
     role: str = "admin"
+    name: Optional[str] = None
+    email: Optional[str] = None
+    picture: Optional[str] = None
 
 
 # =============================================================================

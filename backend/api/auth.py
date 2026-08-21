@@ -42,7 +42,9 @@ async def login_google(request: GoogleLoginRequest):
         )
 
     # Use the user's email as the subject, or a default string if you prefer.
-    user_email = idinfo.get("email", "google_user")
+    user_email = idinfo.get("email", "admin@neuroguard.com")
+    name = idinfo.get("name", "Admin")
+    picture = idinfo.get("picture", "")
     
     token = create_access_token(subject=user_email, role="admin")
 
@@ -51,6 +53,9 @@ async def login_google(request: GoogleLoginRequest):
         token_type="bearer",
         expires_in=settings.JWT_EXPIRE_MINUTES * 60,
         role="admin",
+        name=name,
+        email=user_email,
+        picture=picture
     )
 
 

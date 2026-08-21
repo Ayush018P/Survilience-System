@@ -1,14 +1,15 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useSurveillance } from '../../context/SurveillanceContext';
-import { User, Video, VideoOff, Menu } from 'lucide-react';
+import { User, Video, VideoOff, Menu, LogOut } from 'lucide-react';
 import './Layout.css';
 
 const Topbar = ({ toggleSidebar }) => {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const { isStreaming, toggleSurveillance } = useSurveillance();
   const location = useLocation();
+  const [showDropdown, setShowDropdown] = useState(false);
   
   // Format the path to a readable title
   const getPageTitle = () => {
@@ -47,14 +48,49 @@ const Topbar = ({ toggleSidebar }) => {
           )}
         </div>
         
-        <div className="user-profile">
+        <div 
+          className="user-profile" 
+          onClick={() => setShowDropdown(!showDropdown)}
+          style={{ cursor: 'pointer', position: 'relative' }}
+        >
           <div className="avatar">
-            <User size={20} />
+            {user?.picture ? (
+              <img src={user.picture} alt="Profile" style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }} />
+            ) : (
+              <User size={20} />
+            )}
           </div>
           <div className="user-info">
-            <span className="user-name">{user?.username || 'Admin'}</span>
-            <span className="user-role">{user?.role || 'Administrator'}</span>
+            <span className="user-name">{user?.name || user?.username || 'Admin'}</span>
+            <span className="user-role">{user?.email || user?.role || 'Administrator'}</span>
           </div>
+
+          {showDropdown && (
+            <div className="profile-dropdown glass-panel" style={{
+              position: 'absolute', top: '120%', right: 0, padding: '0.5rem', 
+              borderRadius: '12px', minWidth: '180px', zIndex: 100,
+              boxShadow: '0 10px 25px rgba(0,0,0,0.5)',
+              display: 'flex', flexDirection: 'column', gap: '0.25rem'
+            }}>
+              <button 
+                onClick={() => {
+                   setShowDropdown(false);
+                   logout();
+                }} 
+                style={{
+                  width: '100%', padding: '0.75rem', background: 'transparent', 
+                  border: 'none', color: 'var(--text-primary)', cursor: 'pointer',
+                  textAlign: 'left', borderRadius: '8px', transition: 'background 0.2s',
+                  display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem', fontWeight: 500
+                }}
+                onMouseOver={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
+                onMouseOut={(e) => e.currentTarget.style.background = 'transparent'}
+              >
+                <LogOut size={16} />
+                Sign Out
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </header>

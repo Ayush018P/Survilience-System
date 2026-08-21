@@ -13,11 +13,13 @@ export const AuthProvider = ({ children }) => {
     // Check if token exists on mount
     const token = localStorage.getItem('token');
     if (token) {
-      // In a more complex app we'd decode JWT or call /api/me to get user details.
-      // Since it's a simple admin login, we just trust the presence of token for now.
-      // apiClient intercepts 401s and logs us out if it's invalid.
+      const storedUser = localStorage.getItem('user');
       setIsAuthenticated(true);
-      setUser({ username: 'admin', role: 'admin' });
+      if (storedUser) {
+        setUser(JSON.parse(storedUser));
+      } else {
+        setUser({ name: 'Admin', role: 'admin' });
+      }
     }
     setLoading(false);
   }, []);
@@ -25,12 +27,12 @@ export const AuthProvider = ({ children }) => {
   const loginWithGoogle = async (credential) => {
     try {
       const response = await apiClient.post('/login/google', { credential });
-      const { access_token, role } = response.data;
+      const { access_token, role, name, email, picture } = response.data;
       
       localStorage.setItem('token', access_token);
+      localStorage.setItem('user', JSON.stringify({ name, email, picture, role }));
       setIsAuthenticated(true);
-      // In a real app we'd decode the JWT here to get the email, but we'll just set it to admin for UI purposes
-      setUser({ username: 'admin', role });
+      setUser({ name, email, picture, role });
       
       toast.success('Logged in successfully');
       return true;
@@ -47,6 +49,7 @@ export const AuthProvider = ({ children }) => {
       console.error('Logout error:', error);
     } finally {
       localStorage.removeItem('token');
+      localStorage.removeItem('user');
       setIsAuthenticated(false);
       setUser(null);
       toast.success('Logged out');
