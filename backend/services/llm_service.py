@@ -15,7 +15,7 @@ class LLMService:
     def __init__(self):
         self.api_key = settings.GROQ_API_KEY
         self.client = Groq(api_key=self.api_key) if self.api_key else None
-        self.model = "llama-3.1-8b-instant"  # Fast, highly capable open model
+        self.model = "llama3-8b-8192"  # Fast, highly capable open model
 
     def is_configured(self):
         return self.client is not None
