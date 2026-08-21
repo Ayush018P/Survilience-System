@@ -20,9 +20,8 @@ class Settings(BaseSettings):
     APP_VERSION: str = "1.0.0"
     DEBUG: bool = False
 
-    # === Admin Credentials (Static Login) ===
-    ADMIN_USERNAME: str = "admin"
-    ADMIN_PASSWORD: str = "admin"
+    # === Authentication ===
+    GOOGLE_CLIENT_ID: str = ""
 
     # === JWT Configuration ===
     JWT_SECRET: str = "neuroguard-super-secret-key-change-in-production"

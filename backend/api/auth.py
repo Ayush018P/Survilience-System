@@ -10,12 +10,12 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from backend.schemas.schemas import LoginRequest, TokenResponse
+from backend.schemas.schemas import GoogleLoginRequest, TokenResponse
 from backend.services.auth_service import (
     create_access_token,
     get_current_user,
     get_token_remaining_ttl,
-    verify_admin_credentials,
+    verify_google_token,
     security_scheme,
 )
 from backend.services.redis_service import redis_service
@@ -26,23 +26,25 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["Authentication"])
 
 
-@router.post("/login", response_model=TokenResponse)
-async def login(request: LoginRequest):
+@router.post("/login/google", response_model=TokenResponse)
+async def login_google(request: GoogleLoginRequest):
     """
-    Authenticate with admin credentials and receive a JWT token.
-
-    - **username**: Admin username (default: admin)
-    - **password**: Admin password (default: admin)
+    Authenticate with a Google ID token and receive a JWT token.
     """
-    if not verify_admin_credentials(request.username, request.password):
-        logger.warning(f"Failed login attempt for: {request.username}")
+    idinfo = verify_google_token(request.credential)
+    
+    if not idinfo:
+        logger.warning("Failed Google login attempt: invalid token")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password",
+            detail="Invalid Google credential",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    token = create_access_token(subject=request.username, role="admin")
+    # Use the user's email as the subject, or a default string if you prefer.
+    user_email = idinfo.get("email", "google_user")
+    
+    token = create_access_token(subject=user_email, role="admin")
 
     return TokenResponse(
         access_token=token,

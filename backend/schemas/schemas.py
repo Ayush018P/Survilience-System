@@ -15,10 +15,9 @@ from pydantic import BaseModel, Field
 # Authentication
 # =============================================================================
 
-class LoginRequest(BaseModel):
-    """Admin login request."""
-    username: str = Field(..., min_length=1, max_length=50, examples=["admin"])
-    password: str = Field(..., min_length=1, max_length=100, examples=["admin"])
+class GoogleLoginRequest(BaseModel):
+    """Google OAuth login request."""
+    credential: str = Field(..., description="Google ID Token")
 
 
 class TokenResponse(BaseModel):

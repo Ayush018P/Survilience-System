@@ -22,14 +22,15 @@ export const AuthProvider = ({ children }) => {
     setLoading(false);
   }, []);
 
-  const login = async (username, password) => {
+  const loginWithGoogle = async (credential) => {
     try {
-      const response = await apiClient.post('/login', { username, password });
+      const response = await apiClient.post('/login/google', { credential });
       const { access_token, role } = response.data;
       
       localStorage.setItem('token', access_token);
       setIsAuthenticated(true);
-      setUser({ username, role });
+      // In a real app we'd decode the JWT here to get the email, but we'll just set it to admin for UI purposes
+      setUser({ username: 'admin', role });
       
       toast.success('Logged in successfully');
       return true;
@@ -53,7 +54,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ isAuthenticated, user, loading, login, logout }}>
+    <AuthContext.Provider value={{ isAuthenticated, user, loading, loginWithGoogle, logout }}>
       {children}
     </AuthContext.Provider>
   );

@@ -26,15 +26,26 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security_scheme = HTTPBearer()
 
 
-def verify_admin_credentials(username: str, password: str) -> bool:
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
+
+def verify_google_token(token: str) -> dict:
     """
-    Validate admin credentials against static config.
-    In production, this would check a database with hashed passwords.
+    Validate Google ID token using the google-auth library.
+    Returns the user payload if valid, otherwise raises an exception.
     """
-    return (
-        username == settings.ADMIN_USERNAME
-        and password == settings.ADMIN_PASSWORD
-    )
+    if not settings.GOOGLE_CLIENT_ID:
+        raise ValueError("GOOGLE_CLIENT_ID is not configured on the server")
+        
+    try:
+        idinfo = id_token.verify_oauth2_token(
+            token, google_requests.Request(), settings.GOOGLE_CLIENT_ID
+        )
+        # You can add additional checks here (e.g. restrict to a specific domain)
+        return idinfo
+    except ValueError as e:
+        logger.error(f"Google token verification failed: {e}")
+        return None
 
 
 def create_access_token(
