@@ -14,8 +14,9 @@ logger = logging.getLogger(__name__)
 class LLMService:
     def __init__(self):
         self.api_key = settings.GROQ_API_KEY
+        # Initialize Groq client
         self.client = Groq(api_key=self.api_key) if self.api_key else None
-        self.model = "mixtral-8x7b-32768"  # Fast, highly capable open model
+        self.model = "groq/compound-mini"  # Fast, highly capable open model
 
     def is_configured(self):
         return self.client is not None
