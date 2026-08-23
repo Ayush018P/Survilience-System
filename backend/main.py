@@ -22,17 +22,20 @@ async def lifespan(app: FastAPI):
     logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}")
     settings.ensure_directories()
     
-    # Auto-detect schema mismatch and reset DB for MVP
+    # Auto-detect schema mismatch and update table for MVP Auth
     from backend.database.session import engine
-    from backend.database.models import Base
     from sqlalchemy import text
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT password_hash FROM app_users LIMIT 1"))
     except Exception:
-        logger.warning("Schema mismatch detected (missing password_hash). Wiping database to apply new auth schema...")
-        Base.metadata.drop_all(bind=engine)
-        
+        logger.warning("Schema mismatch detected (missing password_hash). Adding column...")
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE app_users ADD COLUMN password_hash VARCHAR(255)"))
+        except Exception as e:
+            logger.error(f"Failed to alter table: {e}")
+            
     create_tables()
     
     # TODO: Redis pub/sub drops occasionally on cold starts. Need to add retry logic here - Ayush
