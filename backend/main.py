@@ -52,6 +52,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.get("/")
+async def root():
+    return {"status": "healthy", "version": settings.APP_VERSION, "name": settings.APP_NAME}
+
 app.include_router(api_router)
 
 if __name__ == "__main__":

@@ -12,7 +12,8 @@ import {
   LogOut,
   ShieldAlert,
   Bot,
-  X
+  X,
+  Video
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import './Layout.css';
