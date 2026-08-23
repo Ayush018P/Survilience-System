@@ -22,7 +22,17 @@ async def lifespan(app: FastAPI):
     logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}")
     settings.ensure_directories()
     
-    # SQLAlchemy create_all is fine for now, but we'll definitely need Alembic before v2 launches
+    # Auto-detect schema mismatch and reset DB for MVP
+    from backend.database.session import engine
+    from backend.database.models import Base
+    from sqlalchemy import text
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT organization_id FROM subjects LIMIT 1"))
+    except Exception:
+        logger.warning("Schema mismatch detected (missing organization_id). Wiping database to apply new multi-tenant schema...")
+        Base.metadata.drop_all(bind=engine)
+        
     create_tables()
     
     # TODO: Redis pub/sub drops occasionally on cold starts. Need to add retry logic here - Ayush
