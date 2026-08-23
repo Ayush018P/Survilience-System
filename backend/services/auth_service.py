@@ -7,11 +7,13 @@ Supports token creation, verification, and Redis-backed blacklisting.
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Dict, Any, Optional
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
 from passlib.context import CryptContext
 
 from backend.config import settings
@@ -21,6 +23,12 @@ logger = logging.getLogger(__name__)
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security_scheme = HTTPBearer()
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return pwd_context.verify(plain_password, hashed_password)
+
+def get_password_hash(password: str) -> str:
+    return pwd_context.hash(password)
 
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests

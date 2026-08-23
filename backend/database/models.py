@@ -54,6 +54,7 @@ class AppUser(Base):
 
     id: int = Column(Integer, primary_key=True, autoincrement=True)
     email: str = Column(String(255), unique=True, nullable=False, index=True)
+    password_hash: Optional[str] = Column(String(255), nullable=True)
     name: str = Column(String(100), nullable=False)
     picture: Optional[str] = Column(String(500), nullable=True)
     role: str = Column(String(50), nullable=False, default="admin")  # org_owner, admin, viewer

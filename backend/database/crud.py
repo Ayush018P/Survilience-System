@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 def get_app_user_by_email(db: Session, email: str) -> Optional[AppUser]:
     return db.query(AppUser).filter(AppUser.email == email).first()
 
-def create_organization_and_user(db: Session, email: str, name: str, picture: Optional[str]) -> AppUser:
+def create_organization_and_user(db: Session, email: str, name: str, picture: Optional[str] = None, password_hash: Optional[str] = None) -> AppUser:
     org_name = f"{name.split()[0]}'s Organization" if name else "My Organization"
     org = Organization(name=org_name)
     db.add(org)
@@ -34,6 +34,7 @@ def create_organization_and_user(db: Session, email: str, name: str, picture: Op
         email=email,
         name=name,
         picture=picture,
+        password_hash=password_hash,
         role="org_owner",
         organization_id=org.id
     )

@@ -43,20 +43,47 @@ export const AuthProvider = ({ children }) => {
     setLoading(false);
   }, []);
 
+  const handleTokenResponse = (response) => {
+    const { access_token, role, name, email, picture } = response.data;
+    localStorage.setItem('token', access_token);
+    localStorage.setItem('user', JSON.stringify({ name, email, picture, role }));
+    setIsAuthenticated(true);
+    setUser({ name, email, picture, role });
+    return true;
+  };
+
   const loginWithGoogle = async (credential) => {
     try {
       const response = await apiClient.post('/login/google', { credential });
-      const { access_token, role, name, email, picture } = response.data;
-      
-      localStorage.setItem('token', access_token);
-      localStorage.setItem('user', JSON.stringify({ name, email, picture, role }));
-      setIsAuthenticated(true);
-      setUser({ name, email, picture, role });
-      
+      handleTokenResponse(response);
       toast.success('Logged in successfully');
       return true;
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Login failed');
+      return false;
+    }
+  };
+
+  const loginWithEmail = async (email, password) => {
+    try {
+      const response = await apiClient.post('/login', { email, password });
+      handleTokenResponse(response);
+      toast.success('Logged in successfully');
+      return true;
+    } catch (error) {
+      toast.error(error.response?.data?.detail || 'Login failed');
+      return false;
+    }
+  };
+
+  const registerWithEmail = async (name, email, password) => {
+    try {
+      const response = await apiClient.post('/register', { name, email, password });
+      handleTokenResponse(response);
+      toast.success('Registered successfully');
+      return true;
+    } catch (error) {
+      toast.error(error.response?.data?.detail || 'Registration failed');
       return false;
     }
   };
@@ -76,7 +103,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ isAuthenticated, user, loading, loginWithGoogle, logout }}>
+    <AuthContext.Provider value={{ isAuthenticated, user, loading, loginWithGoogle, loginWithEmail, registerWithEmail, logout }}>
       {children}
     </AuthContext.Provider>
   );

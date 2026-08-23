@@ -198,7 +198,7 @@ export const SurveillanceProvider = ({ children }) => {
   useEffect(() => {
     let animationFrameId;
     let lastFrameTime = 0;
-    const TARGET_FPS = 12; 
+    const TARGET_FPS = 8; // Reduced from 12 to 8 to prevent UI thread lag
     const frameInterval = 1000 / TARGET_FPS;
 
     const processFrame = (timestamp) => {
@@ -227,12 +227,13 @@ export const SurveillanceProvider = ({ children }) => {
         lastFrameTime = timestamp;
         const video = videoRef.current;
         const canvas = canvasRef.current;
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true }); // Optimized canvas
 
         let drawWidth = video.videoWidth;
         let drawHeight = video.videoHeight;
         
-        const MAX = 640;
+        // Reduced MAX dimension from 640 to 480 to drastically speed up toDataURL
+        const MAX = 480; 
         if (drawWidth > drawHeight && drawWidth > MAX) {
           drawHeight = Math.round(drawHeight * (MAX / drawWidth));
           drawWidth = MAX;
@@ -247,7 +248,8 @@ export const SurveillanceProvider = ({ children }) => {
         }
 
         ctx.drawImage(video, 0, 0, drawWidth, drawHeight);
-        const base64Image = canvas.toDataURL('image/jpeg', 0.5);
+        // Reduced quality from 0.5 to 0.4 for faster base64 encoding and network transport
+        const base64Image = canvas.toDataURL('image/jpeg', 0.4); 
         
         isWaitingForResponse.current = true;
         wsRef.current.send(JSON.stringify({

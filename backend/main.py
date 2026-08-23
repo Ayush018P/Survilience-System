@@ -28,9 +28,9 @@ async def lifespan(app: FastAPI):
     from sqlalchemy import text
     try:
         with engine.connect() as conn:
-            conn.execute(text("SELECT organization_id FROM subjects LIMIT 1"))
+            conn.execute(text("SELECT password_hash FROM app_users LIMIT 1"))
     except Exception:
-        logger.warning("Schema mismatch detected (missing organization_id). Wiping database to apply new multi-tenant schema...")
+        logger.warning("Schema mismatch detected (missing password_hash). Wiping database to apply new auth schema...")
         Base.metadata.drop_all(bind=engine)
         
     create_tables()
