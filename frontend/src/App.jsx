@@ -2,64 +2,62 @@ import { Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { SurveillanceProvider } from './context/SurveillanceContext';
-
-// Layout
 import Layout from './components/Layout/Layout';
-
-// Pages
 import LoginPage from './pages/LoginPage';
-import DashboardPage from './pages/DashboardPage';
-import RegisterUserPage from './pages/RegisterUserPage';
-import UsersPage from './pages/UsersPage';
-import SurveillancePage from './pages/SurveillancePage';
-import AlertsPage from './pages/AlertsPage';
-import AnalyticsPage from './pages/AnalyticsPage';
-import ThreatInsightsPage from './pages/ThreatInsightsPage';
-import AIAssistantPage from './pages/AIAssistantPage';
-import ModelManagementPage from './pages/ModelManagementPage';
-import SettingsPage from './pages/SettingsPage';
-import CamerasPage from './pages/CamerasPage';
+import SecurityOverviewPage from './pages/SecurityOverviewPage';
+import LiveMonitoringPage from './pages/LiveMonitoringPage';
+import IncidentCenterPage from './pages/IncidentCenterPage';
+import AIOperationsPage from './pages/AIOperationsPage';
+import AccessZonePage from './pages/AccessZonePage';
+import ModelLabPage from './pages/ModelLabPage';
+import SystemSettingsPage from './pages/SystemSettingsPage';
 
-// Protected Route Wrapper
-const ProtectedRoute = ({ children }) => {
+function ProtectedRoute({ children }) {
   const { isAuthenticated, loading } = useAuth();
-  
   if (loading) {
-    return <div className="flex-center" style={{ height: '100vh' }}>Loading...</div>;
+    return (
+      <div className="flex-center" style={{ height: '100vh', color: 'var(--text-secondary)' }}>
+        Authenticating session...
+      </div>
+    );
   }
-  
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
-  
   return children;
-};
+}
 
 function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
-      
-      <Route path="/" element={
-        <ProtectedRoute>
-          <Layout />
-        </ProtectedRoute>
-      }>
-        <Route index element={<Navigate to="/dashboard" replace />} />
-        <Route path="dashboard" element={<DashboardPage />} />
-        <Route path="surveillance" element={<SurveillancePage />} />
-        <Route path="alerts" element={<AlertsPage />} />
-        <Route path="users" element={<UsersPage />} />
-        <Route path="users/register" element={<RegisterUserPage />} />
-        <Route path="cameras" element={<CamerasPage />} />
-        <Route path="analytics" element={<AnalyticsPage />} />
-        <Route path="threats" element={<ThreatInsightsPage />} />
-        <Route path="assistant" element={<AIAssistantPage />} />
-        <Route path="models" element={<ModelManagementPage />} />
-        <Route path="settings" element={<SettingsPage />} />
+      <Route
+        path="/"
+        element={
+          <ProtectedRoute>
+            <Layout />
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="/overview" replace />} />
+        <Route path="overview" element={<SecurityOverviewPage />} />
+        <Route path="monitoring" element={<LiveMonitoringPage />} />
+        <Route path="incidents" element={<IncidentCenterPage />} />
+        <Route path="ai-ops" element={<AIOperationsPage />} />
+        <Route path="access" element={<AccessZonePage />} />
+        <Route path="models" element={<ModelLabPage />} />
+        <Route path="settings" element={<SystemSettingsPage />} />
+
+        {/* Legacy route redirects */}
+        <Route path="dashboard" element={<Navigate to="/overview" replace />} />
+        <Route path="surveillance" element={<Navigate to="/monitoring" replace />} />
+        <Route path="alerts" element={<Navigate to="/incidents" replace />} />
+        <Route path="users" element={<Navigate to="/access" replace />} />
+        <Route path="users/register" element={<Navigate to="/access" replace />} />
+        <Route path="cameras" element={<Navigate to="/access" replace />} />
+        <Route path="assistant" element={<Navigate to="/ai-ops" replace />} />
       </Route>
-      
-      <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      <Route path="*" element={<Navigate to="/overview" replace />} />
     </Routes>
   );
 }
@@ -67,19 +65,13 @@ function AppRoutes() {
 function App() {
   return (
     <AuthProvider>
-      <Toaster 
+      <Toaster
         position="top-right"
         toastOptions={{
           style: {
-            background: 'var(--bg-secondary)',
+            background: 'var(--bg-card)',
             color: 'var(--text-primary)',
             border: '1px solid var(--glass-border)',
-          },
-          success: {
-            iconTheme: { primary: 'var(--accent-green)', secondary: '#111' },
-          },
-          error: {
-            iconTheme: { primary: 'var(--accent-red)', secondary: '#111' },
           },
         }}
       />

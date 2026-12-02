@@ -12,7 +12,7 @@ async def test():
     
     db = SessionLocal()
     try:
-        results, threats = await pipeline.process_frame_async(frame, db)
+        results, threats = await pipeline.process_frame_async(frame, db, org_id=1)
         print("Results:", results)
         print("Threats:", threats)
     except Exception as e:

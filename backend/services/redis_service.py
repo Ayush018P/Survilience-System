@@ -50,8 +50,8 @@ class RedisService:
         self._client: Optional[aioredis.Redis] = None
         self._pubsub: Optional[aioredis.client.PubSub] = None
         
-        # In-memory fallbacks
-        self._fallback_mode = False
+        # In-memory fallbacks (default True until connect() succeeds)
+        self._fallback_mode = True
         self._fallback_centroids: Dict[int, tuple] = {}
         self._fallback_metrics: Dict[str, Any] = {}
         self._fallback_subscribers: list[asyncio.Queue] = []

@@ -16,8 +16,8 @@ import numpy as np
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
-from backend.database.session import get_db
-from backend.services.auth_service import get_token_remaining_ttl, decode_token
+from backend.database.session import SessionLocal
+from backend.services.auth_service import verify_ws_token
 from backend.services.redis_service import redis_service
 
 logger = logging.getLogger(__name__)
@@ -28,16 +28,10 @@ router = APIRouter(prefix="/ws", tags=["Surveillance"])
 active_connections: Dict[WebSocket, dict] = {}
 
 
-async def _verify_ws_token(token: str) -> dict:
-    """Verify JWT token for WebSocket connection."""
-    if not token:
-        raise ValueError("Missing authentication token")
-    
-    if redis_service.is_connected:
-        if await redis_service.is_token_blacklisted(token):
-            raise ValueError("Token is revoked")
-            
-    return decode_token(token)
+async def _verify_ws_token(token: str = None) -> dict:
+    """Validate WebSocket JWT token against the database."""
+    with SessionLocal() as db:
+        return verify_ws_token(token, db)
 
 
 @router.websocket("/surveillance")
@@ -158,6 +152,8 @@ async def surveillance_ws(websocket: WebSocket, token: str = None, camera_id: in
             start_time = time.time()
             img_bytes = base64.b64decode(base64_img)
             enhance_low_light = data.get("enhance_low_light", False)
+            inference_mode = data.get("inference_mode")
+            zone_name = data.get("zone_name", "Main Lobby")
             
             def _decode_and_enhance(img_bytes_local, enhance):
                 nparr = np.frombuffer(img_bytes_local, np.uint8)
@@ -186,7 +182,9 @@ async def surveillance_ws(websocket: WebSocket, token: str = None, camera_id: in
             if pipeline:
                 from backend.database.session import SessionLocal
                 with SessionLocal() as db:
-                    pipeline_results, pipeline_threats = await pipeline.process_frame_async(frame_rgb, db, org_id)
+                    pipeline_results, pipeline_threats = await pipeline.process_frame_async(
+                        frame_rgb, db, org_id, inference_mode=inference_mode, zone_name=zone_name
+                    )
                     results = [res.model_dump() for res in pipeline_results]
                     threats = [t.model_dump() for t in pipeline_threats]
                     

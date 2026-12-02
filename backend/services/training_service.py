@@ -59,7 +59,7 @@ class SNNTrainer:
         
         return combined_embeddings, combined_labels
 
-    def train_model(self, db: Session, epochs: int = 100, lr: float = 0.001, batch_size: int = 32, notes: str = None) -> Dict:
+    def train_model(self, db: Session, epochs: int = 100, lr: float = 0.001, batch_size: int = 32, notes: str = None, organization_id: int = 1) -> Dict:
         """
         Full training workflow.
         
@@ -74,7 +74,7 @@ class SNNTrainer:
         start_time = time.time()
         
         # 1. Fetch data
-        embeddings, labels, user_names = crud.get_all_embeddings_with_labels(db)
+        embeddings, labels, user_names = crud.get_all_embeddings_with_labels(db, organization_id)
         if len(embeddings) == 0:
             raise ValueError("No training data found. Register users first.")
             

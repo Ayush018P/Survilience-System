@@ -23,7 +23,7 @@ from backend.schemas.schemas import (
     SubjectResponse,
     SubjectUpdate,
 )
-from backend.services.auth_service import get_current_user
+from backend.services.auth_service import require_admin, require_operator, require_viewer
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +59,12 @@ async def register_subject(
     risk_level: int = Form(default=0),
     watchlist_reason: Optional[str] = Form(default=None),
     zone_access_level: str = Form(default="public"),
+    session_id: str = Form(default="session_1"),
+    lighting: str = Form(default="normal"),
+    pose: str = Form(default="frontal"),
     photos: List[UploadFile] = File(...),
     db: Session = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_operator),
 ):
     org_id = user.get("org_id")
     
@@ -120,14 +123,50 @@ async def register_subject(
             faces = pipeline.detector.detect_and_crop(img_np)
 
             if faces:
-                embedding = pipeline.embedder.extract(faces[0].tensor)
+                face = faces[0]
+                h_img, w_img = img_np.shape[:2]
+                crop_rgb = img_np[max(0, face.bbox.y1):min(h_img, face.bbox.y2), max(0, face.bbox.x1):min(w_img, face.bbox.x2)]
+                q_rep = pipeline.quality_assessor.assess_face_crop(crop_rgb)
+                if not q_rep.is_acceptable:
+                    logger.info(f"Skipped low-quality enrollment photo for {name}: {q_rep.rejection_reason}")
+                    continue
+
+                embedding = pipeline.embedder.extract(face.tensor)
+                # Near-duplicate guard (cosine > 0.995)
+                if any(float(np.dot(embedding, prev)) > 0.995 for prev in all_embeddings):
+                    logger.info(f"Skipped near-duplicate enrollment photo for {name}")
+                    continue
                 all_embeddings.append(embedding)
 
         if all_embeddings:
             embeddings_array = np.array(all_embeddings)
             centroid = pipeline.embedder.compute_centroid(embeddings_array)
 
-            crud.store_embeddings_batch(db, org_id, db_subject.id, embeddings_array, centroid)
+            from backend.database.models import Embedding as EmbModel
+            for vec in embeddings_array:
+                db.add(EmbModel(
+                    organization_id=org_id,
+                    subject_id=db_subject.id,
+                    vector=vec,
+                    is_centroid=0,
+                    session_id=session_id,
+                    lighting=lighting,
+                    pose=pose,
+                    quality_score=1.0,
+                    is_synthetic=0,
+                ))
+            db.add(EmbModel(
+                organization_id=org_id,
+                subject_id=db_subject.id,
+                vector=centroid,
+                is_centroid=1,
+                session_id=session_id,
+                lighting=lighting,
+                pose=pose,
+                quality_score=1.0,
+                is_synthetic=0,
+            ))
+            db.commit()
 
             from backend.services.redis_service import redis_service
             # Redis key is now string
@@ -148,7 +187,7 @@ async def list_subjects(
     limit: int = 100,
     search: Optional[str] = None,
     db: Session = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_viewer),
 ):
     org_id = user.get("org_id")
     if search:
@@ -168,7 +207,7 @@ async def list_subjects(
 async def get_subject(
     subject_id: int,
     db: Session = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_viewer),
 ):
     org_id = user.get("org_id")
     db_subject = crud.get_subject(db, org_id, subject_id)
@@ -182,7 +221,7 @@ async def update_subject(
     subject_id: int,
     update: SubjectUpdate,
     db: Session = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_operator),
 ):
     org_id = user.get("org_id")
     db_subject = crud.update_subject(
@@ -205,7 +244,7 @@ async def update_subject(
 async def delete_subject(
     subject_id: int,
     db: Session = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     org_id = user.get("org_id")
     from backend.services.redis_service import redis_service

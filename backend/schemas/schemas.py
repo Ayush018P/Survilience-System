@@ -279,6 +279,11 @@ class RecognitionResult(BaseModel):
     is_identity_switch: bool = False
     stability_score: float = 0.0
     is_stranger: bool = True
+    outcome: str = "unidentified"
+    snn_invoked: bool = False
+    quality_score: float = 1.0
+    similarity_margin: float = 0.0
+    inference_mode: str = "adaptive_hybrid"
     bbox: BoundingBox
     threat_level: str = "green"
     threat_type: str = "none"

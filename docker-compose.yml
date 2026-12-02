@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   redis:
     image: redis:7-alpine
@@ -8,7 +6,12 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
-    restart: always
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
 
   backend:
     build:
@@ -18,18 +21,24 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      # Mount persistent storage volumes
       - ./data:/app/data
       - ./models:/app/models
       - ./snapshots:/app/snapshots
       - ./logs:/app/logs
     environment:
+      - NEUROGUARD_DB_URL=${NEUROGUARD_DB_URL:-sqlite:///./data/neuroguard.db}
       - REDIS_URL=redis://redis:6379/0
-      # API Key will be picked up from the .env file or environment variables on the host
-      - GROQ_API_KEY=${GROQ_API_KEY}
+      - JWT_SECRET=${JWT_SECRET:-change-this-secret}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
     depends_on:
-      - redis
-    restart: always
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
 
   frontend:
     build:
@@ -37,9 +46,11 @@ services:
       dockerfile: Dockerfile
     container_name: neuroguard-frontend
     ports:
-      - "80:80"
       - "3000:80"
-    restart: always
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   redis_data:

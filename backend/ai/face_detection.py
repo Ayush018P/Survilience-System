@@ -76,9 +76,9 @@ class FaceDetector:
             if boxes is None or probs is None:
                 return []
                 
-            # Now we extract the aligned face tensors.
-            # Using the `self.mtcnn(frame, return_prob=True)` directly gives both tensors and probs
-            faces_tensors, face_probs = self.mtcnn(frame, return_prob=True)
+            # Extract aligned face tensors in a single pass using detected boxes (avoids running MTCNN twice)
+            faces_tensors = self.mtcnn.extract(frame, boxes, save_path=None)
+            face_probs = probs
             
             if faces_tensors is None:
                 return []

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from backend.database import crud
 from backend.database.session import get_db
-from backend.services.auth_service import get_current_user
+from backend.services.auth_service import require_admin, require_viewer
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ class CameraResponse(BaseModel):
 async def add_camera(
     camera_in: CameraCreate,
     db: Session = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     org_id = user.get("org_id")
     camera = crud.create_camera(
@@ -53,7 +53,7 @@ async def add_camera(
 @router.get("", response_model=List[CameraResponse])
 async def list_cameras(
     db: Session = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_viewer),
 ):
     org_id = user.get("org_id")
     cameras = crud.get_cameras(db, org_id)
@@ -63,7 +63,7 @@ async def list_cameras(
 async def remove_camera(
     camera_id: int,
     db: Session = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     org_id = user.get("org_id")
     success = crud.delete_camera(db, org_id, camera_id)

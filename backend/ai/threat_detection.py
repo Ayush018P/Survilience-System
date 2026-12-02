@@ -26,9 +26,9 @@ class ThreatIntelligencePipeline:
         self.device = device
         self.model = None
         if YOLO:
-            logger.info("Loading YOLOv8s for Threat Intelligence...")
-            # Automatically downloads yolov8s.pt if not present
-            self.model = YOLO('yolov8s.pt')
+            logger.info("Loading YOLOv8n for Threat Intelligence...")
+            # Automatically downloads yolov8n.pt if not present
+            self.model = YOLO('yolov8n.pt')
             if self.device != 'cpu':
                 self.model.to(self.device)
             logger.info("YOLOv8n loaded successfully.")
@@ -40,8 +40,8 @@ class ThreatIntelligencePipeline:
         # Since we received RGB, we must convert it back to BGR for the model to see correct colors.
         frame_bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
         
-        # Lower base confidence to catch smaller/ambiguous objects like knives
-        results = self.model(frame_bgr, verbose=False, conf=0.10)
+        # Lower base confidence to catch smaller/ambiguous objects like knives; imgsz=320 for fast CPU inference
+        results = self.model(frame_bgr, verbose=False, conf=0.10, imgsz=320)
         
         threats = []
         for r in results:
@@ -82,10 +82,8 @@ class ContextFusionEngine:
         # Base Threat Score Calculation
         threat_score = 0
         
-        # 1. Identity Risk
-        if is_stranger:
-            threat_score += 30
-        else:
+        # 1. Identity Risk (Unidentified presence alone is NOT treated as an automatic threat)
+        if not is_stranger:
             threat_score += risk_level  # Applies watchlist/risk automatically
             
         # 2. Weapon Risk & Persistence

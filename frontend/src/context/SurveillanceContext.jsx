@@ -29,6 +29,9 @@ export const SurveillanceProvider = ({ children }) => {
   const [threats, setThreats] = useState([]);
   const [streamError, setStreamError] = useState(null);
   const [lowLightMode, setLowLightMode] = useState(false);
+  const [inferenceMode, setInferenceMode] = useState('adaptive_hybrid');
+  const [activeZone, setActiveZone] = useState('Main Lobby');
+  const [wsStatus, setWsStatus] = useState('disconnected');
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -137,7 +140,10 @@ export const SurveillanceProvider = ({ children }) => {
 
   const connectWebSocket = useCallback(() => {
     const token = localStorage.getItem('token');
-    if (!token) return;
+    if (!token) {
+      setWsStatus('disconnected');
+      return;
+    }
 
     let wsUrl;
     let urlBase = import.meta.env.VITE_API_URL ? new URL(import.meta.env.VITE_API_URL) : window.location;
@@ -150,7 +156,7 @@ export const SurveillanceProvider = ({ children }) => {
     
     const ws = new WebSocket(wsUrl);
     
-    ws.onopen = () => console.log("Global WebSocket Connected");
+    ws.onopen = () => setWsStatus('connected');
     
     ws.onmessage = (event) => {
       isWaitingForResponse.current = false;
@@ -186,7 +192,7 @@ export const SurveillanceProvider = ({ children }) => {
     };
     
     ws.onclose = () => {
-      console.log("Global WebSocket Disconnected");
+      setWsStatus(isStreaming ? 'reconnecting' : 'disconnected');
       if (isStreaming) {
         setTimeout(connectWebSocket, 2000);
       }
@@ -198,7 +204,7 @@ export const SurveillanceProvider = ({ children }) => {
   useEffect(() => {
     let animationFrameId;
     let lastFrameTime = 0;
-    const TARGET_FPS = 8; // Reduced from 12 to 8 to prevent UI thread lag
+    const TARGET_FPS = 12;
     const frameInterval = 1000 / TARGET_FPS;
 
     const processFrame = (timestamp) => {
@@ -255,7 +261,9 @@ export const SurveillanceProvider = ({ children }) => {
         wsRef.current.send(JSON.stringify({
           frame: base64Image,
           frame_id: Date.now(),
-          enhance_low_light: lowLightMode
+          enhance_low_light: lowLightMode,
+          inference_mode: inferenceMode,
+          zone_name: activeZone
         }));
       }
       
@@ -272,7 +280,7 @@ export const SurveillanceProvider = ({ children }) => {
     return () => {
       cancelAnimationFrame(animationFrameId);
     };
-  }, [isStreaming, connectWebSocket, activeCameraId, lowLightMode]);
+  }, [isStreaming, connectWebSocket, activeCameraId, lowLightMode, inferenceMode, activeZone]);
 
   const toggleSurveillance = () => {
     if (isStreaming) {
@@ -295,7 +303,12 @@ export const SurveillanceProvider = ({ children }) => {
     lowLightMode,
     setLowLightMode,
     activeCameraId,
-    setActiveCameraId
+    setActiveCameraId,
+    inferenceMode,
+    setInferenceMode,
+    activeZone,
+    setActiveZone,
+    wsStatus
   };
 
   return (

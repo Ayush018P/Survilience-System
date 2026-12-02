@@ -1,119 +1,138 @@
 """
-NeuroGuard AI - Authentication Service
-========================================
-JWT-based authentication with static admin credentials.
-Supports token creation, verification, and Redis-backed blacklisting.
+NeuroGuard AI - Authentication & RBAC Service
+=============================================
+Provides bcrypt password hashing, HS256 JWT token issuance/validation,
+role-based access control (admin, operator, viewer), and WebSocket auth.
 """
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, Optional
+from typing import Callable, Optional
 
+import bcrypt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
-from google.oauth2 import id_token
-from google.auth.transport import requests as google_requests
-from passlib.context import CryptContext
+from sqlalchemy.orm import Session
 
 from backend.config import settings
-from backend.services.redis_service import redis_service
+from backend.database.models import AppUser
+from backend.database.session import get_db
 
 logger = logging.getLogger(__name__)
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-security_scheme = HTTPBearer()
+VALID_ROLES = {"admin", "operator", "viewer"}
+security = HTTPBearer(auto_error=False)
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
 
-def get_password_hash(password: str) -> str:
-    return pwd_context.hash(password)
+def hash_password(password: str) -> str:
+    """Hash a plaintext password with bcrypt (UTF-8, truncated to 72 bytes per bcrypt spec)."""
+    pwd_bytes = password.encode("utf-8")[:72]
+    return bcrypt.hashpw(pwd_bytes, bcrypt.gensalt()).decode("utf-8")
 
-from google.oauth2 import id_token
-from google.auth.transport import requests as google_requests
 
-def verify_google_token(token: str) -> dict:
-    if not settings.GOOGLE_CLIENT_ID:
-        raise ValueError("GOOGLE_CLIENT_ID is not configured on the server")
-        
+def verify_password(plain_password: str, hashed_password: Optional[str]) -> bool:
+    """Verify a plaintext password against a stored bcrypt hash."""
+    if not hashed_password:
+        return False
     try:
-        idinfo = id_token.verify_oauth2_token(
-            token, google_requests.Request(), settings.GOOGLE_CLIENT_ID
+        pwd_bytes = plain_password.encode("utf-8")[:72]
+        return bcrypt.checkpw(pwd_bytes, hashed_password.encode("utf-8"))
+    except Exception:
+        return False
+
+
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+    """Issue a signed JWT access token with expiration."""
+    to_encode = data.copy()
+    expire = datetime.now(timezone.utc) + (
+        expires_delta or timedelta(minutes=settings.JWT_EXPIRE_MINUTES)
+    )
+    to_encode.update({"exp": expire})
+    return jwt.encode(to_encode, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+
+def decode_access_token(token: str) -> dict:
+    """Decode and validate a JWT access token."""
+    try:
+        payload = jwt.decode(
+            token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM]
         )
-        return idinfo
-    except ValueError as e:
-        logger.error(f"Google token verification failed: {e}")
-        return None
-
-def create_access_token(
-    subject: str,
-    organization_id: int,
-    name: str,
-    picture: str,
-    role: str = "admin",
-    expires_delta: Optional[timedelta] = None,
-) -> str:
-    if expires_delta is None:
-        expires_delta = timedelta(minutes=settings.JWT_EXPIRE_MINUTES)
-
-    now = datetime.now(timezone.utc)
-    expire = now + expires_delta
-
-    payload = {
-        "sub": subject,
-        "org_id": organization_id,
-        "name": name,
-        "picture": picture,
-        "role": role,
-        "iat": now,
-        "exp": expire,
-    }
-
-    token = jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
-    return token
-
-def decode_token(token: str) -> dict:
-    try:
-        return jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-    except JWTError as e:
+        if not payload.get("sub") or payload.get("org_id") is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid authentication token payload",
+            )
+        return payload
+    except JWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid or expired token: {str(e)}",
+            detail="Invalid or expired authentication token",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+
+def _user_to_claims(app_user: AppUser) -> dict:
+    return {
+        "user_id": app_user.id,
+        "sub": app_user.email,
+        "org_id": app_user.organization_id,
+        "role": app_user.role,
+        "name": app_user.name,
+        "picture": app_user.picture or "",
+    }
+
+
+async def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Validate Bearer JWT and return the authenticated user's claims from the database."""
+    if not credentials or not credentials.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-def get_token_remaining_ttl(token: str) -> int:
-    try:
-        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-        exp = payload.get("exp", 0)
-        now = datetime.now(timezone.utc).timestamp()
-        return max(int(exp - now), 0)
-    except JWTError:
-        return 0
-
-async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security_scheme)) -> dict:
-    token = credentials.credentials
-    if redis_service.is_connected:
-        if await redis_service.is_token_blacklisted(token):
-            raise HTTPException(status_code=401, detail="Token has been revoked")
-
-    payload = decode_token(token)
+    payload = decode_access_token(credentials.credentials)
     email = payload.get("sub")
-    org_id = payload.get("org_id")
-    
-    if not email or not org_id:
-        raise HTTPException(status_code=401, detail="Token missing required claims")
+    app_user = db.query(AppUser).filter(AppUser.email == email).first()
+    if not app_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account not found",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return _user_to_claims(app_user)
 
-    return {
-        "sub": email,
-        "org_id": org_id,
-        "role": payload.get("role", "admin"),
-        "name": payload.get("name"),
-        "picture": payload.get("picture"),
-    }
 
-async def require_admin(user: dict = Depends(get_current_user)) -> dict:
-    if user.get("role") not in ["admin", "org_owner"]:
-        raise HTTPException(status_code=403, detail="Admin access required")
-    return user
+def require_roles(*allowed_roles: str) -> Callable:
+    """FastAPI dependency factory enforcing role-based access control."""
+
+    async def _role_guard(user: dict = Depends(get_current_user)) -> dict:
+        if user.get("role") not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient permissions. Required role: {', '.join(allowed_roles)}",
+            )
+        return user
+
+    return _role_guard
+
+
+require_admin = require_roles("admin")
+require_operator = require_roles("admin", "operator")
+require_viewer = require_roles("admin", "operator", "viewer")
+
+
+def verify_ws_token(token: Optional[str], db: Session) -> dict:
+    """Validate a WebSocket query token and return authenticated user claims."""
+    if not token:
+        raise ValueError("Missing authentication token")
+    payload = decode_access_token(token)
+    email = payload.get("sub")
+    app_user = db.query(AppUser).filter(AppUser.email == email).first()
+    if not app_user:
+        raise ValueError("User account not found")
+    return _user_to_claims(app_user)

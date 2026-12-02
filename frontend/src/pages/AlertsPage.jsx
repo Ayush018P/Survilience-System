@@ -28,8 +28,7 @@ const AlertsPage = () => {
 
   // Connect to live events WebSocket
   useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
+    const token = localStorage.getItem('token') || 'dev';
 
     let wsUrl;
     if (import.meta.env.VITE_API_URL) {

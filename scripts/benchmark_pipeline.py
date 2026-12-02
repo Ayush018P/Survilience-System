@@ -24,19 +24,19 @@ async def main():
     db = SessionLocal()
     
     # We need a dummy centroid to test Cosine Similarity
-    # Check if we have any users, if not, create a dummy one
-    users = crud.get_all_users(db)
-    if not users:
-        print("Creating dummy user for benchmark...")
-        user = crud.create_user(db, name="Benchmark Subject", employee_id="BM-01", department="Test")
+    # Check if we have any subjects, if not, create a dummy one
+    subjects = crud.get_all_subjects(db, org_id=1)
+    if not subjects:
+        print("Creating dummy subject for benchmark...")
+        subject = crud.create_subject(db, organization_id=1, name="Benchmark Subject", employee_id="BM-01", department="Test")
         # Dummy 512d vector
         dummy_vec = np.random.rand(512).astype(np.float32)
         # normalize it
         dummy_vec = dummy_vec / np.linalg.norm(dummy_vec)
-        crud.store_embeddings_batch(db, user.id, [dummy_vec], dummy_vec)
-        print("Dummy user created.")
+        crud.store_embeddings_batch(db, 1, subject.id, np.array([dummy_vec]), dummy_vec)
+        print("Dummy subject created.")
     else:
-        print(f"Found {len(users)} registered users.")
+        print(f"Found {len(subjects)} registered subjects.")
 
     print("\nInitializing AI Pipeline (Loading MTCNN, ResNet, SNN)...")
     pipeline = get_pipeline()
@@ -66,7 +66,7 @@ async def main():
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             
             # Process frame
-            results = await pipeline.process_frame_async(frame_rgb, db)
+            results, threats = await pipeline.process_frame_async(frame_rgb, db, org_id=1)
             
             # Draw and Print Metrics
             for r in results:

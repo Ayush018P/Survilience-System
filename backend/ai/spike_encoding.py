@@ -1,7 +1,11 @@
 """
-NeuroGuard AI - Poisson Spike Encoding
-======================================
-Converts continuous 512-dimensional embeddings into discrete spike trains over time.
+NeuroGuard AI - Spike Encoding Strategies
+==========================================
+Converts continuous 512-dimensional embeddings into discrete spike trains:
+  - PoissonSpikeEncoder:  Baseline stochastic rate coding (512-d)
+  - SignedOnOffEncoder:   Information-preserving ON/OFF dual-channel Poisson coding (1024-d)
+  - RateSpikeEncoder:     Deterministic fixed-scale rate coding (512-d)
+  - LatencySpikeEncoder:  Time-to-first-spike latency coding (512-d)
 """
 
 import numpy as np
@@ -12,70 +16,88 @@ from backend.config import settings
 
 class PoissonSpikeEncoder:
     """
-    Encodes continuous embedding vectors into Poisson spike trains.
-    Each embedding dimension [0, 1] acts as a firing rate probability.
+    Baseline stochastic Poisson spike encoder.
+    Maps each embedding dimension to [0, 1] firing probability.
     """
-    
+
     def __init__(self, num_steps: int = None, device: str = None):
         self.num_steps = num_steps or settings.NUM_SPIKE_STEPS
-        if device is None:
-            self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
-        else:
-            self.device = device
-            
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+
     def _normalize(self, embedding: torch.Tensor) -> torch.Tensor:
-        """
-        Min-Max normalize the embeddings to strictly [0, 1] range.
-        If batch input: Normalizes across the batch to maintain relative distances.
-        """
         min_val = embedding.min(dim=-1, keepdim=True)[0]
         max_val = embedding.max(dim=-1, keepdim=True)[0]
-        
         range_val = max_val - min_val
         range_val[range_val == 0] = 1.0
-            
         return (embedding - min_val) / range_val
-        
+
     def encode(self, embedding: np.ndarray) -> torch.Tensor:
-        """
-        Encode a single 512-d embedding into a spike train of length num_steps.
-        
-        Args:
-            embedding: (512,) numpy array
-            
-        Returns:
-            (num_steps, 512) binary tensor (0.0 or 1.0)
-        """
-        # Convert to tensor and add batch dim for generalized processing
         tensor = torch.tensor(embedding, dtype=torch.float32, device=self.device).unsqueeze(0)
-        
-        # Encode as batch of 1
-        spike_train = self.encode_batch(tensor)
-        
-        # Remove batch dim: (num_steps, 1, 512) -> (num_steps, 512)
-        return spike_train.squeeze(1)
+        return self.encode_batch(tensor).squeeze(1)
 
     def encode_batch(self, embeddings: torch.Tensor) -> torch.Tensor:
-        """
-        Encode a batch of embeddings into spike trains.
-        
-        Args:
-            embeddings: (batch_size, 512) tensor
-            
-        Returns:
-            (num_steps, batch_size, 512) binary tensor
-        """
-        # 1. Normalize rates to [0, 1]
         rates = self._normalize(embeddings)
-        
-        # 2. Duplicate the rates across the time dimension
-        # Shape: (num_steps, batch_size, 512)
         rates_expanded = rates.unsqueeze(0).repeat(self.num_steps, 1, 1)
-        
-        # 3. Generate random uniform noise [0, 1)
-        random_noise = torch.rand_like(rates_expanded)
-        
-        # 4. Spike generation: Fire (1) if random noise < rate probability
-        spikes = (random_noise < rates_expanded).float()
-        
+        return (torch.rand_like(rates_expanded) < rates_expanded).float()
+
+
+class SignedOnOffEncoder(PoissonSpikeEncoder):
+    """
+    Dual-channel ON/OFF Poisson encoder (512 -> 1024).
+    Preserves negative FaceNet embedding values without shifting zero:
+      - ON  channels [0:512]:   positive magnitudes clamp(x / scale, 0, 1)
+      - OFF channels [512:1024]: negative magnitudes clamp(-x / scale, 0, 1)
+    """
+
+    def __init__(self, num_steps: int = None, device: str = None, scale: float = 0.25):
+        super().__init__(num_steps=num_steps, device=device)
+        self.scale = scale
+
+    def _to_on_off_rates(self, embeddings: torch.Tensor) -> torch.Tensor:
+        on_rates = torch.clamp(embeddings / self.scale, min=0.0, max=1.0)
+        off_rates = torch.clamp(-embeddings / self.scale, min=0.0, max=1.0)
+        return torch.cat([on_rates, off_rates], dim=-1)
+
+    def encode_batch(self, embeddings: torch.Tensor) -> torch.Tensor:
+        rates = self._to_on_off_rates(embeddings)
+        rates_expanded = rates.unsqueeze(0).repeat(self.num_steps, 1, 1)
+        return (torch.rand_like(rates_expanded) < rates_expanded).float()
+
+
+class RateSpikeEncoder(PoissonSpikeEncoder):
+    """
+    Deterministic fixed-scale rate encoder (512-d).
+    Produces evenly spaced spikes over num_steps proportional to fixed-scale rate.
+    """
+
+    def __init__(self, num_steps: int = None, device: str = None, scale: float = 0.25):
+        super().__init__(num_steps=num_steps, device=device)
+        self.scale = scale
+
+    def encode_batch(self, embeddings: torch.Tensor) -> torch.Tensor:
+        rates = torch.clamp((embeddings + self.scale) / (2.0 * self.scale), min=0.0, max=1.0)
+        batch_size, feat_dim = rates.shape
+        spikes = torch.zeros((self.num_steps, batch_size, feat_dim), device=embeddings.device, dtype=torch.float32)
+        acc = torch.zeros_like(rates)
+        for t in range(self.num_steps):
+            acc = acc + rates
+            fired = (acc >= 1.0).float()
+            acc = acc - fired
+            spikes[t] = fired
+        return spikes
+
+
+class LatencySpikeEncoder(PoissonSpikeEncoder):
+    """
+    Time-to-first-spike (TTFS) latency encoder (512-d).
+    Higher normalized activation fires earlier in the spike window.
+    """
+
+    def encode_batch(self, embeddings: torch.Tensor) -> torch.Tensor:
+        rates = self._normalize(embeddings)
+        batch_size, feat_dim = rates.shape
+        spikes = torch.zeros((self.num_steps, batch_size, feat_dim), device=embeddings.device, dtype=torch.float32)
+        fire_steps = torch.clamp(((1.0 - rates) * (self.num_steps - 1)).long(), 0, self.num_steps - 1)
+        t_idx = fire_steps.unsqueeze(0)
+        spikes.scatter_(0, t_idx, (rates > 0.05).float().unsqueeze(0))
         return spikes

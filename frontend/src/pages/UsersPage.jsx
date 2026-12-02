@@ -14,7 +14,7 @@ const UsersPage = () => {
     try {
       setLoading(true);
       const res = await apiClient.get(`/users${search ? `?search=${search}` : ''}`);
-      setUsers(res.data.users);
+      setUsers(res.data.subjects || res.data.users || []);
     } catch (error) {
       toast.error('Failed to load users');
     } finally {

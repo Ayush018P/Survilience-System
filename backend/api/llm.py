@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 from backend.database import crud
 from backend.database.session import get_db
-from backend.services.auth_service import get_current_user
+from backend.services.auth_service import require_operator
 from backend.services.llm_service import llm_service
 
 router = APIRouter(prefix="/api/llm", tags=["AI Assistant"])
@@ -29,14 +29,15 @@ class ReportResponse(BaseModel):
 async def chat_with_assistant(
     request: ChatRequest,
     db: Session = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_operator),
 ):
     """
     Chat with the Groq AI Assistant, providing it with recent threat context.
     """
     # Fetch recent context to inject into prompt
-    recent_threats = crud.get_recent_high_threats(db, limit=20)
-    threat_summary = crud.get_threat_analytics_summary(db, days=1)
+    org_id = user.get("org_id", 1)
+    recent_threats = crud.get_recent_high_threats(db, org_id, limit=20)
+    threat_summary = crud.get_threat_analytics_summary(db, org_id, days=1)
     
     context = {
         "today_summary": threat_summary,
@@ -57,13 +58,14 @@ async def chat_with_assistant(
 @router.post("/report", response_model=ReportResponse)
 async def generate_report(
     db: Session = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_operator),
 ):
     """
     Generate an automated daily security report using Groq.
     """
-    threat_summary = crud.get_threat_analytics_summary(db, days=1)
-    recent_threats = crud.get_recent_high_threats(db, limit=50)
+    org_id = user.get("org_id", 1)
+    threat_summary = crud.get_threat_analytics_summary(db, org_id, days=1)
+    recent_threats = crud.get_recent_high_threats(db, org_id, limit=50)
     
     context = {
         "report_date": datetime.utcnow().strftime("%Y-%m-%d"),

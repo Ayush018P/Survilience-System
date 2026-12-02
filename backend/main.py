@@ -37,6 +37,34 @@ async def lifespan(app: FastAPI):
             logger.error(f"Failed to alter table: {e}")
             
     create_tables()
+
+    # Safe additive column migrations for research dataset metadata on existing SQLite/Postgres DBs
+    for col_sql in [
+        "ALTER TABLE embeddings ADD COLUMN session_id VARCHAR(64) DEFAULT 'session_1' NOT NULL",
+        "ALTER TABLE embeddings ADD COLUMN lighting VARCHAR(32) DEFAULT 'normal' NOT NULL",
+        "ALTER TABLE embeddings ADD COLUMN pose VARCHAR(32) DEFAULT 'frontal' NOT NULL",
+        "ALTER TABLE embeddings ADD COLUMN quality_score FLOAT DEFAULT 1.0 NOT NULL",
+        "ALTER TABLE embeddings ADD COLUMN is_synthetic INTEGER DEFAULT 0 NOT NULL",
+    ]:
+        try:
+            with engine.begin() as conn:
+                conn.execute(text(col_sql))
+        except Exception:
+            pass
+
+    # Ensure the default organization (org_id=1) exists since auth is disabled
+    from backend.database.session import SessionLocal
+    from backend.database.models import Organization
+    with SessionLocal() as db:
+        from sqlalchemy import text as sa_text
+        org = db.query(Organization).filter(Organization.id == 1).first()
+        if not org:
+            default_org = Organization(name="NeuroGuard System")
+            db.add(default_org)
+            db.commit()
+            logger.info("Default organization (id=1) created.")
+        else:
+            logger.info(f"Default organization found: {org.name}")
     
     # TODO: Redis pub/sub drops occasionally on cold starts. Need to add retry logic here - Ayush
     await redis_service.connect()

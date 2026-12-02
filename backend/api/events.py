@@ -147,12 +147,14 @@ async def stream_incident_video(
 @router.websocket("/ws")
 async def live_events_ws(websocket: WebSocket, token: str = None):
     await websocket.accept()
-    
+
+    from backend.database.session import SessionLocal
+    from backend.services.auth_service import verify_ws_token
     try:
-        from backend.api.surveillance import _verify_ws_token
-        user = await _verify_ws_token(token)
+        with SessionLocal() as db:
+            user = verify_ws_token(token, db)
     except Exception as e:
-        await websocket.send_json({"error": str(e)})
+        await websocket.send_json({"error": f"Authentication failed: {e}"})
         await websocket.close(code=1008)
         return
 
@@ -169,7 +171,7 @@ async def live_events_ws(websocket: WebSocket, token: str = None):
         async for event_data in redis_service.subscribe_events():
             if event_data.get("organization_id") == user.get("org_id"):
                 await websocket.send_json(event_data)
-            
+
     except WebSocketDisconnect:
         logger.info(f"Live events WebSocket disconnected for {user['sub']}")
     except Exception as e:

@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from backend.ai.embeddings import EmbeddingExtractor
 from backend.ai.face_detection import FaceDetector
 from backend.ai.hybrid_engine import DecisionResult, HybridDecisionEngine
+from backend.ai.quality import FaceQualityAssessor
 from backend.ai.snn_model import SurveillanceSNN
 from backend.ai.motion_detector import MotionDetector
 from backend.ai.threat_detection import ThreatIntelligencePipeline, ContextFusionEngine
@@ -51,11 +52,15 @@ class AIPipeline:
         
         self.detector = FaceDetector(device=self.device)
         self.embedder = EmbeddingExtractor(device=self.device)
+        self.quality_assessor = FaceQualityAssessor(min_face_size=settings.MIN_FACE_SIZE)
         self.motion_detector = MotionDetector(threshold=25, min_area=500)
         
         # Context-Aware Threat Intelligence
         self.threat_pipeline = ThreatIntelligencePipeline(device=self.device)
         self.fusion_engine = ContextFusionEngine(persistence_threshold=3)
+        self._frame_counter = 0
+        self._last_threats = []
+        self._last_logged: Dict[str, tuple] = {}  # key -> (timestamp, threat_level)
         
         self.engine = None
         
@@ -116,7 +121,14 @@ class AIPipeline:
                 
         return centroids
 
-    async def process_frame_async(self, frame_rgb: np.ndarray, db: Session, org_id: int) -> List[RecognitionResult]:
+    async def process_frame_async(
+        self,
+        frame_rgb: np.ndarray,
+        db: Session,
+        org_id: int,
+        inference_mode: Optional[str] = None,
+        zone_name: str = "Main Lobby",
+    ) -> Tuple[List[RecognitionResult], List[ThreatBox]]:
         # Engine lazy-load. Keeps the API fast on boot but hits us on the first frame.
         if self.engine is None:
             self.load_active_model(db)
@@ -133,22 +145,53 @@ class AIPipeline:
         # Pull centroids - this hits Redis 99% of the time, so it's basically free
         centroids = await self._get_centroids(db, org_id)
         
-        # Pushing the actual AI math to a separate thread because YOLO + ResNet + SNN blocks the entire FastAPI loop for 200ms otherwise.
+        # Pushing the actual AI math to a separate thread because YOLO + ResNet + SNN blocks the entire FastAPI loop otherwise.
+        self._frame_counter += 1
+        run_yolo = (self._frame_counter % 3 == 1)
+
         def _run_ai_pipeline(img):
-            threats_det = self.threat_pipeline.detect(img)
+            if run_yolo:
+                threats_det = self.threat_pipeline.detect(img)
+                self._last_threats = threats_det
+            else:
+                threats_det = self._last_threats
             faces_det = self.detector.detect_and_crop(img)
             
             ai_res = []
             for face in faces_det:
+                h_img, w_img = img.shape[:2]
+                crop_rgb = img[max(0, face.bbox.y1):min(h_img, face.bbox.y2), max(0, face.bbox.x1):min(w_img, face.bbox.x2)]
+                q_report = self.quality_assessor.assess_face_crop(crop_rgb)
+
+                if not q_report.is_acceptable:
+                    decision = DecisionResult(
+                        person_id=None,
+                        person_name="Low Quality",
+                        confidence=0.0,
+                        is_stranger=True,
+                        snn_score=0.0,
+                        cosine_score=0.0,
+                        outcome="low_quality_rejected",
+                        snn_invoked=False,
+                        inference_mode=self.engine.mode,
+                    )
+                    ai_res.append((face, decision, 0.0, 0.0, q_report.quality_score))
+                    continue
+
                 cnn_start_time = time.perf_counter()
                 embedding = self.embedder.extract(face.tensor)
                 cnn_latency_ms = (time.perf_counter() - cnn_start_time) * 1000.0
                 
                 snn_start_time = time.perf_counter()
-                decision = self.engine.decide(embedding, centroids)
+                decision = self.engine.decide(
+                    embedding,
+                    centroids,
+                    mode=inference_mode,
+                    quality_score=q_report.quality_score,
+                )
                 snn_latency_ms = (time.perf_counter() - snn_start_time) * 1000.0
                 
-                ai_res.append((face, decision, cnn_latency_ms, snn_latency_ms))
+                ai_res.append((face, decision, cnn_latency_ms, snn_latency_ms, q_report.quality_score))
             
             return threats_det, faces_det, ai_res
             
@@ -160,7 +203,7 @@ class AIPipeline:
         if not detected_faces:
             return results, threats_response
             
-        for face, decision, cnn_latency_ms, snn_latency_ms in ai_results:
+        for face, decision, cnn_latency_ms, snn_latency_ms, q_score in ai_results:
             cnn_macs = 2800000000  # Estimate for InceptionResnetV1
             
             hybrid_latency_ms = (time.perf_counter() - hybrid_start_time) * 1000.0
@@ -180,6 +223,11 @@ class AIPipeline:
                 is_identity_switch=decision.is_identity_switch,
                 stability_score=decision.stability_score,
                 is_stranger=decision.is_stranger,
+                outcome=decision.outcome,
+                snn_invoked=decision.snn_invoked,
+                quality_score=q_score,
+                similarity_margin=decision.similarity_margin,
+                inference_mode=decision.inference_mode,
                 bbox=face.bbox
             )
             
@@ -210,16 +258,24 @@ class AIPipeline:
             results.append(result)
             
             # 6. Log Events asynchronously
-            event_id = await self._log_event(frame_rgb, result, face.bbox, db, org_id)
+            event_id = await self._log_event(frame_rgb, result, face.bbox, db, org_id, zone_name=zone_name)
             result.event_id = event_id
             
         return results, threats_response
         
-    async def _log_event(self, frame: np.ndarray, result: RecognitionResult, bbox: BoundingBox, db: Session, org_id: int):
+    async def _log_event(self, frame: np.ndarray, result: RecognitionResult, bbox: BoundingBox, db: Session, org_id: int, zone_name: str = "Main Lobby"):
         event_type = "stranger" if result.is_stranger else "recognized"
         
-        # TODO: We are currently hammering the database if someone stands in front of the camera for 10 minutes.
-        # Need to implement a Redis debounce lock here so we only log once every ~5 seconds per person - Ayush
+        # Debounce DB/snapshot writes per person so we don't hammer SQLite & disk on every frame
+        log_key = f"{org_id}:{result.person_id or 'stranger'}:{event_type}"
+        now = time.time()
+        debounce_sec = 2.0 if (result.is_stranger or result.threat_level not in ['green', 'NONE']) else 5.0
+        last = self._last_logged.get(log_key)
+        if last is not None:
+            last_time, last_level = last
+            if (now - last_time) < debounce_sec and result.threat_level == last_level:
+                return None
+        self._last_logged[log_key] = (now, result.threat_level)
         
         # We only care about saving the JPG if it's an unrecognized person or an active threat.
         # Don't want to waste S3/disk space on regular employees checking in.
@@ -278,7 +334,21 @@ class AIPipeline:
                 event_dict['timestamp'] = event_dict['timestamp'].isoformat()
                 
                 await redis_service.publish_event(event_dict)
-                
+
+            # Evaluate deterministic access policies & create/deduplicate Incident
+            try:
+                from backend.services.event_processor import process_security_event
+                det_objs = [result.threat_type] if result.threat_type and result.threat_type != "none" else []
+                process_security_event(
+                    db=db,
+                    org_id=org_id,
+                    event=event_record,
+                    zone_name=zone_name,
+                    detected_objects=det_objs,
+                )
+            except Exception as pe:
+                logger.error(f"Policy/Incident processing failed for event {event_record.id}: {pe}")
+
             return event_record.id
                 
         except Exception as e:
