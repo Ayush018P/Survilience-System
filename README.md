@@ -95,22 +95,6 @@ docker compose up --build -d
 
 ---
 
-## 6. Actual Benchmark Summary (Preliminary)
-
-Evaluated on CPU (`PyTorch 2.2.0`, `seed=42`) using a subject-stratified held-out split with zero data leakage:
-
-| Mode | Accuracy | Macro F1 | Avg Latency (ms) | SNN Invocation |
-|---|---:|---:|---:|---:|
-| `cnn_baseline` | `0.2727` | `0.1970` | `0.365` | `0.0%` |
-| `snn_only` | `0.2727` | `0.1875` | `89.469` | `100.0%` |
-| `static_hybrid` | `0.2727` | `0.1970` | `95.770` | `100.0%` |
-| `adaptive_hybrid` | `0.2727` | `0.1970` | `53.043` | `90.9%` |
-| `mlp_ablation` | `0.3636` | `0.2833` | `0.243` | `0.0%` |
-
-> **Important:** The local database currently contains **10 legacy seeded synthetic subjects** (`mean_inter_class_cosine = 0.7496`) and **2 real enrolled subjects**. These results are **preliminary** and do not support claims of SNN superiority over CNN on real-world faces. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for full methodology and findings.
-
----
-
 ## 7. Testing
 
 ```powershell
